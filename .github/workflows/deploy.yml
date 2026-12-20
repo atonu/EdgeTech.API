@@ -20,12 +20,14 @@ jobs:
           MONGODB_DATABASE: ${{ secrets.MONGODB_DATABASE }}
           JWT_SECRET: ${{ secrets.JWT_SECRET }}
           AZURE_BLOB_STORAGE_CONNECTION_STRING: ${{ secrets.AZURE_BLOB_STORAGE_CONNECTION_STRING }}
+          SSLCOMMERZ_STORE_ID: ${{ secrets.SSLCOMMERZ_STORE_ID }}
+          SSLCOMMERZ_STORE_PASSWORD: ${{ secrets.SSLCOMMERZ_STORE_PASSWORD }}
         with:
           host: ${{ secrets.OCI_HOST }}
           username: ${{ secrets.OCI_USERNAME }}
           key: ${{ secrets.OCI_SSH_KEY }}
           port: ${{ secrets.OCI_PORT || 22 }}
-          envs: MONGODB_CONNECTION_STRING,MONGODB_DATABASE,JWT_SECRET,AZURE_BLOB_STORAGE_CONNECTION_STRING
+          envs: MONGODB_CONNECTION_STRING,MONGODB_DATABASE,JWT_SECRET,AZURE_BLOB_STORAGE_CONNECTION_STRING,SSLCOMMERZ_STORE_ID,SSLCOMMERZ_STORE_PASSWORD
           script: |
             cd ~/apps/EdgeTech.API
             git reset --hard HEAD
@@ -46,4 +48,9 @@ jobs:
               -e Jwt__Secret="$JWT_SECRET" \
               -e AzureBlobStorage__ConnectionString="${AZURE_BLOB_STORAGE_CONNECTION_STRING:-}" \
               -e Frontend__Url=https://edgetech.com.bd,https://www.edgetech.com.bd,http://localhost:3000 \
+              -e SslCommerz__StoreId="${SSLCOMMERZ_STORE_ID:-}" \
+              -e SslCommerz__StorePassword="${SSLCOMMERZ_STORE_PASSWORD:-}" \
+              -e SslCommerz__IsSandbox=false \
+              -e SslCommerz__CallbackBaseUrl=https://edgetech.com.bd \
+              -e SslCommerz__FrontendUrl=https://edgetech.com.bd \
               edgetech-api:latest

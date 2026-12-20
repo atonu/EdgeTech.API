@@ -65,6 +65,7 @@ public class PackageBuilderController : ControllerBase
                     p.DiscountPrice,
                     p.Images.FirstOrDefault(i => i.IsPrimary)?.ImageUrl ?? p.Images.FirstOrDefault()?.ImageUrl,
                     p.Stock,
+                    p.Availability,
                     p.IsFeatured,
                     categoryMap.GetValueOrDefault(p.CategoryId)?.Name ?? "Unknown",
                     brandMap.GetValueOrDefault(p.BrandId)?.Name ?? "Unknown",
@@ -199,6 +200,8 @@ public class PackageBuilderController : ControllerBase
         {
             if (!productMap.TryGetValue(comp.ProductId, out var product) || !product.IsActive)
                 return BadRequest(new { message = $"Product ID {comp.ProductId} is inactive or missing" });
+            if (product.Availability != ProductAvailability.InStock)
+                return BadRequest(new { message = $"'{product.Name}' is not available to order online." });
 
             var existing = await _db.CartItems.Find(ci => ci.UserId == UserId && ci.ProductId == comp.ProductId).FirstOrDefaultAsync();
             var nextQty = (existing?.Quantity ?? 0) + comp.Quantity;

@@ -13,6 +13,7 @@ public record ChangeRoleRequest(string Role);
 public record ProductDto(
     int Id, string Name, string Slug, string? Description, string? ShortDescription,
     decimal Price, decimal? DiscountPrice, string? SKU, int Stock,
+    ProductAvailability Availability,
     bool IsFeatured, bool IsActive,
     int CategoryId, string CategoryName, string CategorySlug,
     int BrandId, string BrandName, string BrandSlug,
@@ -27,7 +28,7 @@ public record AddProductImageRequest(string ImageUrl);
 public record ProductSpecDto(int Id, string Key, string Value, int DisplayOrder);
 public record ProductListDto(
     int Id, string Name, string Slug, decimal Price, decimal? DiscountPrice,
-    string? PrimaryImageUrl, int Stock, bool IsFeatured,
+    string? PrimaryImageUrl, int Stock, ProductAvailability Availability, bool IsFeatured,
     string CategoryName, string BrandName,
     double AverageRating = 0, int ReviewCount = 0,
     int CategoryId = 0, string CategorySlug = ""
@@ -36,13 +37,15 @@ public record CreateProductRequest(
     string Name, string? Description, string? ShortDescription,
     decimal Price, decimal? DiscountPrice, string? SKU, int Stock,
     int CategoryId, int BrandId, bool IsFeatured,
-    List<CreateSpecRequest>? Specifications
+    List<CreateSpecRequest>? Specifications,
+    ProductAvailability Availability = ProductAvailability.InStock
 );
 public record UpdateProductRequest(
     string Name, string? Description, string? ShortDescription,
     decimal Price, decimal? DiscountPrice, string? SKU, int Stock,
     int CategoryId, int BrandId, bool IsFeatured, bool IsActive,
-    List<CreateSpecRequest>? Specifications
+    List<CreateSpecRequest>? Specifications,
+    ProductAvailability Availability = ProductAvailability.InStock
 );
 public record CreateSpecRequest(string Key, string Value, int DisplayOrder);
 public record ToggleFeaturedRequest(bool IsFeatured);

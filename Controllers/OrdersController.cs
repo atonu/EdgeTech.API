@@ -104,6 +104,7 @@ public class OrdersController : ControllerBase
         var outOfStock = requiredQuantities
             .Where(kv => !productMap.ContainsKey(kv.Key)
                          || !productMap[kv.Key].IsActive
+                         || productMap[kv.Key].Availability != ProductAvailability.InStock // TBA, Call for price, Upcoming, Out of stock
                          || kv.Value > productMap[kv.Key].Stock)
             .Select(kv => new
             {
@@ -116,7 +117,7 @@ public class OrdersController : ControllerBase
             .ToList();
 
         if (outOfStock.Any())
-            return BadRequest(new { message = "Some items are out of stock or inactive", items = outOfStock });
+            return BadRequest(new { message = "Some items are out of stock or not available to order online", items = outOfStock });
 
         var orderId = await _ids.NextAsync("orders");
 
@@ -232,6 +233,11 @@ public class OrdersController : ControllerBase
                     .Inc(p => p.Stock, -quantity)
                     .Set(p => p.UpdatedAt, DateTime.UtcNow));
         }
+
+        // Stock that just reached 0 becomes Out of stock; the admin can still set another status afterwards.
+        await _db.Products.UpdateManyAsync(
+            p => productIds.Contains(p.Id) && p.Stock <= 0,
+            Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
 
         await _db.Orders.InsertOneAsync(order);
 

@@ -15,6 +15,9 @@ public class Product
     public decimal? DiscountPrice { get; set; }
     public string? SKU { get; set; }
     public int Stock { get; set; }
+    // Shown to customers as-is; the admin's choice always wins. Orders that take stock to 0 set OutOfStock
+    // (OrdersController), and a cancelled online payment that puts stock back sets InStock again (SslCommerzService).
+    public ProductAvailability Availability { get; set; } = ProductAvailability.InStock;
     public bool IsFeatured { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
@@ -35,4 +38,14 @@ public class Product
     public ICollection<RecentlyViewed> RecentlyViewedBy { get; set; } = [];
     public ICollection<PackageComponent> PackageComponents { get; set; } = [];
     public ICollection<Review> Reviews { get; set; } = [];
+}
+
+// Stored as ints; InStock = 0 so existing products without the field read as In Stock.
+public enum ProductAvailability
+{
+    InStock = 0,
+    TBA = 1,
+    CallForPrice = 2,
+    Upcoming = 3,
+    OutOfStock = 4
 }

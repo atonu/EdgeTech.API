@@ -54,6 +54,8 @@ public class CartController : ControllerBase
 
         var product = await _db.Products.Find(p => p.Id == req.ProductId).FirstOrDefaultAsync();
         if (product == null || !product.IsActive) return NotFound();
+        if (product.Availability != ProductAvailability.InStock)
+            return BadRequest(new { message = "This product is not available to order online." });
 
         var existing = await _db.CartItems.Find(ci => ci.UserId == UserId && ci.ProductId == req.ProductId).FirstOrDefaultAsync();
         var newQuantity = (existing?.Quantity ?? 0) + req.Quantity;

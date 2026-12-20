@@ -10,6 +10,10 @@ public static class MongoDbInitializer
     {
         await CreateIndexesAsync(db);
         await SeedAsync(db);
+        // One-off backfill: products saved before Availability existed and already at 0 stock read as Out of stock.
+        await db.Products.UpdateManyAsync(
+            Builders<Product>.Filter.Lte(p => p.Stock, 0) & Builders<Product>.Filter.Exists(p => p.Availability, false),
+            Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
     }
 
     private static async Task CreateIndexesAsync(MongoDbContext db)

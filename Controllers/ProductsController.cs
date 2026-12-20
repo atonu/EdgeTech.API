@@ -169,6 +169,7 @@ public class ProductsController : ControllerBase
             DiscountPrice = req.DiscountPrice,
             SKU = req.SKU,
             Stock = req.Stock,
+            Availability = req.Availability,
             CategoryId = req.CategoryId,
             BrandId = req.BrandId,
             IsFeatured = req.IsFeatured,
@@ -199,6 +200,7 @@ public class ProductsController : ControllerBase
         product.DiscountPrice = req.DiscountPrice;
         product.SKU = req.SKU;
         product.Stock = req.Stock;
+        product.Availability = req.Availability;
         product.CategoryId = req.CategoryId;
         product.BrandId = req.BrandId;
         product.IsFeatured = req.IsFeatured;
@@ -405,6 +407,7 @@ public class ProductsController : ControllerBase
         p.DiscountPrice,
         p.Images.FirstOrDefault(i => i.IsPrimary)?.ImageUrl ?? p.Images.FirstOrDefault()?.ImageUrl,
         p.Stock,
+        p.Availability,
         p.IsFeatured,
         categoryMap.GetValueOrDefault(p.CategoryId)?.Name ?? "Unknown",
         brandMap.GetValueOrDefault(p.BrandId)?.Name ?? "Unknown",
@@ -434,6 +437,7 @@ public class ProductsController : ControllerBase
     private static ProductDto MapToDto(Product p, Category? category, Brand? brand) => new(
         p.Id, p.Name, p.Slug, p.Description, p.ShortDescription,
         p.Price, p.DiscountPrice, p.SKU, p.Stock,
+        p.Availability,
         p.IsFeatured, p.IsActive,
         p.CategoryId, category?.Name ?? "Unknown", category?.Slug ?? string.Empty,
         p.BrandId, brand?.Name ?? "Unknown", brand?.Slug ?? string.Empty,

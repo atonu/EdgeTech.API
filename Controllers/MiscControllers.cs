@@ -83,6 +83,7 @@ public class RecentlyViewedController : ControllerBase
                     product.DiscountPrice,
                     product.Images.FirstOrDefault(i => i.IsPrimary)?.ImageUrl ?? product.Images.FirstOrDefault()?.ImageUrl,
                     product.Stock,
+                    product.Availability,
                     product.IsFeatured,
                     categoryMap.GetValueOrDefault(product.CategoryId)?.Name ?? "Unknown",
                     brandMap.GetValueOrDefault(product.BrandId)?.Name ?? "Unknown",

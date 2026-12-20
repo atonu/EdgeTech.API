@@ -241,6 +241,13 @@ public class SslCommerzService
             await _db.Products.UpdateOneAsync(p => p.Id == productId,
                 Builders<Product>.Update.Inc(p => p.Stock, qty).Set(p => p.UpdatedAt, DateTime.UtcNow), cancellationToken: ct);
 
+        // Undo the automatic Out of stock that this order's stock decrement may have set.
+        // ponytail: also flips an admin's manual Out of stock back if stock returns; rare, admin can re-set it.
+        var restoredIds = quantities.Keys.ToList();
+        await _db.Products.UpdateManyAsync(
+            p => restoredIds.Contains(p.Id) && p.Stock > 0 && p.Availability == ProductAvailability.OutOfStock,
+            Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.InStock), cancellationToken: ct);
+
         return order;
     }
 

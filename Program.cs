@@ -71,6 +71,8 @@ builder.Services.AddScoped<IIdGeneratorService, IdGeneratorService>();
 builder.Services.Configure<MetaOptions>(builder.Configuration.GetSection("Meta"));
 builder.Services.AddHttpClient<IMetaConversionsService, MetaConversionsService>();
 builder.Services.AddSingleton<IMetaConversionQueue, MetaConversionQueue>();
+builder.Services.Configure<SslCommerzOptions>(builder.Configuration.GetSection("SslCommerz"));
+builder.Services.AddHttpClient<SslCommerzService>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
 // CORS
 var configuredOrigins = (builder.Configuration["Frontend:Url"] ?? "http://localhost:3000,http://localhost:3001,https://edgetech.com.bd,https://www.edgetech.com.bd")

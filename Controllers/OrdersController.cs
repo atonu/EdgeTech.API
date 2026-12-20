@@ -17,12 +17,14 @@ public class OrdersController : ControllerBase
     private readonly MongoDbContext _db;
     private readonly IIdGeneratorService _ids;
     private readonly IMetaConversionQueue _metaQueue;
+    private readonly SslCommerzService _ssl;
 
-    public OrdersController(MongoDbContext db, IIdGeneratorService ids, IMetaConversionQueue metaQueue)
+    public OrdersController(MongoDbContext db, IIdGeneratorService ids, IMetaConversionQueue metaQueue, SslCommerzService ssl)
     {
         _db = db;
         _ids = ids;
         _metaQueue = metaQueue;
+        _ssl = ssl;
     }
 
     private string? UserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
@@ -128,6 +130,11 @@ public class OrdersController : ControllerBase
             return service.Price * quantity;
         });
         var totalAmount = standaloneTotal + packagesTotal + servicesTotal;
+        var payOnline = SslCommerzService.GatewayMethods.Contains(req.PaymentMethod ?? "");
+        if (payOnline && !_ssl.IsConfigured)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Online payment is temporarily unavailable. Please choose Cash on Delivery." });
+        if (payOnline && (totalAmount < 10m || totalAmount > 500000m))
+            return BadRequest(new { message = "Online payment supports orders between 10 and 500,000 BDT. Please choose Cash on Delivery." });
         var isEmi = req.IsEmi || (req.PaymentMethod != null && req.PaymentMethod.Equals("emi", StringComparison.OrdinalIgnoreCase));
         var tenureMonths = req.EmiTenureMonths ?? (isEmi ? 12 : null);
         var monthlyAmount = isEmi && tenureMonths.HasValue && tenureMonths.Value > 0
@@ -241,14 +248,27 @@ public class OrdersController : ControllerBase
             });
         }
 
+        if (payOnline)
+        {
+            // Step 1 of SSLCommerz: create the session; the cart is cleared only once payment is validated.
+            var (gatewayUrl, error) = await _ssl.CreateSessionAsync(order);
+            if (gatewayUrl == null)
+            {
+                await _ssl.MarkUnpaidAsync(order.OrderNumber, PaymentStatus.Failed); // releases the stock again
+                return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Could not start online payment: {error}" });
+            }
+            return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, gatewayUrl });
+        }
+
         if (userId != null && (cartItems.Count > 0 || packageRequests.Count > 0))
             await _db.CartItems.DeleteManyAsync(ci => ci.UserId == userId);
 
         return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber });
     }
 
+    // Manual override for admins. Customer payments are confirmed only through the SSLCommerz validation API.
     [HttpPost("{id}/payment/verify")]
-    [AllowAnonymous]
+    [Authorize(Roles = "Admin")]
     public async Task<IActionResult> VerifyPayment(int id, [FromBody] VerifyPaymentRequest req)
     {
         var order = await _db.Orders.Find(o => o.Id == id).FirstOrDefaultAsync();

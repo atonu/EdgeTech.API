@@ -14,7 +14,8 @@ public class Order
     public string CustomerEmail { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public bool IsGuestOrder { get; set; }
-    public decimal TotalAmount { get; set; }
+    public decimal TotalAmount { get; set; } // includes CodCharge
+    public decimal CodCharge { get; set; } // 1% of the goods total, cash on delivery only
     public string ShippingAddress { get; set; } = string.Empty; // JSON
     public string? Notes { get; set; }
     public string? AdminNotes { get; set; }

@@ -205,15 +205,6 @@ public class PackageBuilderController : ControllerBase
 
             var existing = await _db.CartItems.Find(ci => ci.UserId == UserId && ci.ProductId == comp.ProductId).FirstOrDefaultAsync();
             var nextQty = (existing?.Quantity ?? 0) + comp.Quantity;
-            if (nextQty > product.Stock)
-            {
-                return BadRequest(new
-                {
-                    message = $"Product '{product.Name}' exceeds available stock",
-                    requested = nextQty,
-                    available = product.Stock
-                });
-            }
 
             if (existing != null)
             {

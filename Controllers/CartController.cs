@@ -59,8 +59,6 @@ public class CartController : ControllerBase
 
         var existing = await _db.CartItems.Find(ci => ci.UserId == UserId && ci.ProductId == req.ProductId).FirstOrDefaultAsync();
         var newQuantity = (existing?.Quantity ?? 0) + req.Quantity;
-        if (newQuantity > product.Stock)
-            return BadRequest(new { message = "Requested quantity exceeds available stock", availableStock = product.Stock });
 
         if (existing != null)
         {
@@ -96,9 +94,6 @@ public class CartController : ControllerBase
         var product = await _db.Products.Find(p => p.Id == item.ProductId).FirstOrDefaultAsync();
         if (product == null || !product.IsActive)
             return NotFound();
-
-        if (req.Quantity > product.Stock)
-            return BadRequest(new { message = "Requested quantity exceeds available stock", availableStock = product.Stock });
 
         await _db.CartItems.UpdateOneAsync(ci => ci.Id == id && ci.UserId == UserId, Builders<CartItem>.Update.Set(ci => ci.Quantity, req.Quantity));
 

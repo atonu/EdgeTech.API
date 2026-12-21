@@ -114,7 +114,8 @@ public record OrderDto(
     decimal? EmiMonthlyAmount = null,
     string? EmiBank = null,
     List<OrderPackageDto>? Packages = null,
-    List<OrderServiceDto>? Services = null
+    List<OrderServiceDto>? Services = null,
+    decimal CodCharge = 0
 );
 public record OrderItemDto(int Id, int ProductId, string ProductName, string? ImageUrl, decimal UnitPrice, int Quantity);
 public record UpdateOrderStatusRequest(OrderStatus Status);

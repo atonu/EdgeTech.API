@@ -104,8 +104,7 @@ public class OrdersController : ControllerBase
         var outOfStock = requiredQuantities
             .Where(kv => !productMap.ContainsKey(kv.Key)
                          || !productMap[kv.Key].IsActive
-                         || productMap[kv.Key].Availability != ProductAvailability.InStock // TBA, Call for price, Upcoming, Out of stock
-                         || kv.Value > productMap[kv.Key].Stock)
+                         || productMap[kv.Key].Availability != ProductAvailability.InStock) // TBA, Call for price, Upcoming, Out of stock. The stock count never blocks an order.
             .Select(kv => new
             {
                 ProductId = kv.Key,
@@ -130,7 +129,10 @@ public class OrdersController : ControllerBase
             var quantity = service.IsPerUnit ? sr.Quantity : 1;
             return service.Price * quantity;
         });
-        var totalAmount = standaloneTotal + packagesTotal + servicesTotal;
+        var isCod = string.Equals(req.PaymentMethod, "cod", StringComparison.OrdinalIgnoreCase);
+        // 1% cash on delivery charge, rounded to whole taka like the checkout page (Math.round).
+        var codCharge = isCod ? CodChargeFor(standaloneTotal + packagesTotal + servicesTotal) : 0m;
+        var totalAmount = standaloneTotal + packagesTotal + servicesTotal + codCharge;
         var payOnline = SslCommerzService.GatewayMethods.Contains(req.PaymentMethod ?? "");
         if (payOnline && !_ssl.IsConfigured)
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Online payment is temporarily unavailable. Please choose Cash on Delivery." });
@@ -170,6 +172,7 @@ public class OrdersController : ControllerBase
             EmiMonthlyAmount = monthlyAmount,
             EmiBank = req.EmiBank,
             TotalAmount = totalAmount,
+            CodCharge = codCharge,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
             Items = [],
@@ -234,10 +237,20 @@ public class OrdersController : ControllerBase
                     .Set(p => p.UpdatedAt, DateTime.UtcNow));
         }
 
-        // Stock that just reached 0 becomes Out of stock; the admin can still set another status afterwards.
+        // Orders can exceed stock; keep the count at 0 rather than negative.
         await _db.Products.UpdateManyAsync(
-            p => productIds.Contains(p.Id) && p.Stock <= 0,
-            Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
+            p => productIds.Contains(p.Id) && p.Stock < 0,
+            Builders<Product>.Update.Set(p => p.Stock, 0));
+
+        // Stock that just reached 0 with this order becomes Out of stock. A product the admin
+        // marked In stock while already at 0 keeps that status.
+        var soldOutIds = requiredQuantities
+            .Where(kv => productMap[kv.Key].Stock > 0 && productMap[kv.Key].Stock - kv.Value <= 0)
+            .Select(kv => kv.Key).ToList();
+        if (soldOutIds.Count > 0)
+            await _db.Products.UpdateManyAsync(
+                p => soldOutIds.Contains(p.Id),
+                Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
 
         await _db.Orders.InsertOneAsync(order);
 
@@ -517,8 +530,12 @@ public class OrdersController : ControllerBase
                     service.UnitPrice,
                     service.Quantity,
                     service.IsPerUnit
-                )).ToList()
+                )).ToList(),
+                o.CodCharge
             );
         }).ToList();
     }
+
+    internal static decimal CodChargeFor(decimal goodsTotal) =>
+        Math.Round(goodsTotal * 0.01m, 0, MidpointRounding.AwayFromZero);
 }

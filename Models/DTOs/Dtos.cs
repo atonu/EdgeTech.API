@@ -51,12 +51,12 @@ public record CreateSpecRequest(string Key, string Value, int DisplayOrder);
 public record ToggleFeaturedRequest(bool IsFeatured);
 
 // Category DTOs
-public record CategoryDto(int Id, string Name, string Slug, string? Description, string? ImageUrl, int DisplayOrder, bool IsActive, int? ParentCategoryId, List<CategoryDto>? SubCategories);
+public record CategoryDto(int Id, string Name, string Slug, string? Description, string? ImageUrl, int DisplayOrder, bool IsActive, int? ParentCategoryId, List<CategoryDto>? SubCategories, int? ProductCount = null);
 public record CreateCategoryRequest(string Name, bool IsActive, int? ParentCategoryId = null, int? DisplayOrder = null);
 public record UpdateCategoryRequest(string Name, bool IsActive, int? ParentCategoryId = null, int? DisplayOrder = null);
 
 // Brand DTOs
-public record BrandDto(int Id, string Name, string Slug, string? LogoUrl, string? Description, bool IsActive);
+public record BrandDto(int Id, string Name, string Slug, string? LogoUrl, string? Description, bool IsActive, int? ProductCount = null);
 public record CreateBrandRequest(string Name, string? Description, string? LogoUrl);
 public record UpdateBrandRequest(string Name, string? Description, string? LogoUrl, bool IsActive);
 

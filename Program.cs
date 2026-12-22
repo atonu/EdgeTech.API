@@ -34,14 +34,18 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddSingleton<MongoDbContext>();
 
 // JWT
-var jwtSecret = builder.Configuration["Jwt:Secret"]
-    ?? Environment.GetEnvironmentVariable("JWT_SECRET")
-    ?? "DevelopmentJwtSecretKey1234567890!";
-
+// This key is in source control, so anyone who has seen the code can sign admin tokens with it. Development only.
+const string developmentJwtSecret = "DevelopmentJwtSecretKey1234567890!";
+var jwtSecret = builder.Configuration["Jwt:Secret"];
 if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret.Contains("SET_IN_ENVIRONMENT", StringComparison.OrdinalIgnoreCase))
+    jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET");
+if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret == developmentJwtSecret)
 {
-    jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET") ?? "DevelopmentJwtSecretKey1234567890!";
+    if (!builder.Environment.IsDevelopment())
+        throw new InvalidOperationException("Set Jwt__Secret (or JWT_SECRET) to a private random value of at least 32 characters. The development key is not allowed outside Development.");
+    jwtSecret = developmentJwtSecret;
 }
+builder.Configuration["Jwt:Secret"] = jwtSecret; // JwtService signs with the same key that is validated below
 
 builder.Services.AddAuthentication(options =>
 {
@@ -156,7 +160,7 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<MongoDbContext>();
     try
     {
-        await MongoDbInitializer.InitializeAsync(db);
+        await MongoDbInitializer.InitializeAsync(db, builder.Configuration["Admin:InitialPassword"], app.Logger);
     }
     catch (Exception ex)
     {

@@ -153,13 +153,17 @@ public class ProductGroupsController : ControllerBase
         var products = await _db.Products.Find(p => p.IsActive).ToListAsync();
         var categories = await _db.Categories.Find(c => c.IsActive).ToListAsync();
         var brands = await _db.Brands.Find(b => b.IsActive).ToListAsync();
-        var orders = await _db.Orders.Find(o =>
+        var orderLines = await _db.Orders.Find(o =>
             o.Status != OrderStatus.Cancelled
             && o.PaymentStatus != PaymentStatus.Failed
             && o.PaymentStatus != PaymentStatus.Cancelled
             && o.PaymentStatus != PaymentStatus.Refunded)
             .Project(o => new { o.CreatedAt, o.Items, o.Packages })
             .ToListAsync();
+        // A projection skips the model's defaults, so orders saved before a field existed come back with null here.
+        var orders = orderLines
+            .Select(o => new { o.CreatedAt, Items = o.Items ?? [], Packages = o.Packages ?? [] })
+            .ToList();
 
         var categoryMap = categories.ToDictionary(c => c.Id);
         var brandMap = brands.ToDictionary(b => b.Id);

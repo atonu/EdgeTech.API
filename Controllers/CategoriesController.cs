@@ -28,7 +28,11 @@ public class CategoriesController : ControllerBase
             ? await _db.Categories.Find(_ => true).SortBy(c => c.DisplayOrder).ToListAsync()
             : await _db.Categories.Find(c => c.IsActive).SortBy(c => c.DisplayOrder).ToListAsync();
         var roots = categories.Where(c => c.ParentCategoryId == null || c.ParentCategoryId == 0).ToList();
-        return Ok(roots.Select(c => MapToDto(c, categories)).ToList());
+
+        // Active products per category; each count includes its subcategories.
+        var counts = (await _db.Products.Find(p => p.IsActive).Project(p => p.CategoryId).ToListAsync())
+            .GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+        return Ok(roots.Select(c => MapToDto(c, categories, counts)).ToList());
     }
 
     [HttpGet("{slug}")]
@@ -103,20 +107,26 @@ public class CategoriesController : ControllerBase
         return NoContent();
     }
 
-    private static CategoryDto MapToDto(Category c, List<Category> all) => new(
-        c.Id,
-        c.Name,
-        c.Slug,
-        c.Description,
-        c.ImageUrl,
-        c.DisplayOrder,
-        c.IsActive,
-        c.ParentCategoryId,
-        all.Where(sub => sub.ParentCategoryId == c.Id && sub.IsActive)
+    private static CategoryDto MapToDto(Category c, List<Category> all, Dictionary<int, int>? counts = null)
+    {
+        var subCategories = all.Where(sub => sub.ParentCategoryId == c.Id && sub.IsActive)
             .OrderBy(sub => sub.DisplayOrder)
-            .Select(sub => MapToDto(sub, all))
-            .ToList()
-    );
+            .Select(sub => MapToDto(sub, all, counts))
+            .ToList();
+
+        return new CategoryDto(
+            c.Id,
+            c.Name,
+            c.Slug,
+            c.Description,
+            c.ImageUrl,
+            c.DisplayOrder,
+            c.IsActive,
+            c.ParentCategoryId,
+            subCategories,
+            counts == null ? null : counts.GetValueOrDefault(c.Id) + subCategories.Sum(sub => sub.ProductCount ?? 0)
+        );
+    }
 }
 
 [ApiController]
@@ -138,7 +148,10 @@ public class BrandsController : ControllerBase
         var brands = includeInactive
             ? await _db.Brands.Find(_ => true).SortBy(b => b.Name).ToListAsync()
             : await _db.Brands.Find(b => b.IsActive).SortBy(b => b.Name).ToListAsync();
-        return Ok(brands.Select(b => new BrandDto(b.Id, b.Name, b.Slug, b.LogoUrl, b.Description, b.IsActive)));
+
+        var counts = (await _db.Products.Find(p => p.IsActive).Project(p => p.BrandId).ToListAsync())
+            .GroupBy(id => id).ToDictionary(g => g.Key, g => g.Count());
+        return Ok(brands.Select(b => new BrandDto(b.Id, b.Name, b.Slug, b.LogoUrl, b.Description, b.IsActive, counts.GetValueOrDefault(b.Id))));
     }
 
     [HttpGet("{slug}")]

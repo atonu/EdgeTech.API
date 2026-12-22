@@ -8,10 +8,10 @@ namespace EdgeTech.API.Data;
 
 public static class MongoDbInitializer
 {
-    public static async Task InitializeAsync(MongoDbContext db)
+    public static async Task InitializeAsync(MongoDbContext db, string? adminInitialPassword, ILogger logger)
     {
         await CreateIndexesAsync(db);
-        await SeedAsync(db);
+        await SeedAsync(db, adminInitialPassword, logger);
         // One-off backfill: products saved before Availability existed and already at 0 stock read as Out of stock.
         await db.Products.UpdateManyAsync(
             Builders<Product>.Filter.Lte(p => p.Stock, 0) & Builders<Product>.Filter.Exists(p => p.Availability, false),
@@ -106,12 +106,16 @@ public static class MongoDbInitializer
             new CreateIndexModel<PolicyPage>(Builders<PolicyPage>.IndexKeys.Ascending(p => p.Slug), new CreateIndexOptions { Unique = true }));
     }
 
-    private static async Task SeedAsync(MongoDbContext db)
+    private static async Task SeedAsync(MongoDbContext db, string? adminInitialPassword, ILogger logger)
     {
         var hasher = new PasswordHasher<ApplicationUser>();
 
         var admin = await db.Users.Find(u => u.Email == "admin@edgetech.com").FirstOrDefaultAsync();
-        if (admin == null)
+        if (admin == null && string.IsNullOrWhiteSpace(adminInitialPassword))
+        {
+            logger.LogWarning("No admin account exists. Set Admin__InitialPassword and restart to create one.");
+        }
+        else if (admin == null)
         {
             var user = new ApplicationUser
             {
@@ -124,7 +128,7 @@ public static class MongoDbInitializer
                 EmailConfirmed = true,
                 CreatedAt = DateTime.UtcNow
             };
-            user.PasswordHash = hasher.HashPassword(user, "admin9999");
+            user.PasswordHash = hasher.HashPassword(user, adminInitialPassword!);
             await db.Users.InsertOneAsync(user);
         }
 

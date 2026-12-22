@@ -29,6 +29,7 @@ public class ProductsController : ControllerBase
         [FromQuery] string? subcategory,
         [FromQuery] string? brand,
         [FromQuery] bool? featured,
+        [FromQuery] bool? onSale,
         [FromQuery] decimal? minPrice,
         [FromQuery] decimal? maxPrice,
         [FromQuery] string? sort = "newest",
@@ -56,10 +57,23 @@ public class ProductsController : ControllerBase
 
         IEnumerable<Product> query = items;
 
+        // Every word must match somewhere, so "dahua camera" finds Dahua products in a camera category.
+        string[] searchTerms = [];
+        var categoryById = categories.ToDictionary(c => c.Id);
+        var brandById = brands.ToDictionary(b => b.Id);
+        string KeyFields(Product p) =>
+            $"{p.Name} {brandById.GetValueOrDefault(p.BrandId)?.Name} {categoryById.GetValueOrDefault(p.CategoryId)?.Name} {p.SKU}";
+        string SecondaryFields(Product p)
+        {
+            var parentId = categoryById.GetValueOrDefault(p.CategoryId)?.ParentCategoryId;
+            var parentName = parentId.HasValue ? categoryById.GetValueOrDefault(parentId.Value)?.Name : null;
+            return $"{parentName} {p.ShortDescription} {p.Description}";
+        }
+
         if (!string.IsNullOrWhiteSpace(search))
         {
-            var term = search.Trim().ToLowerInvariant();
-            query = query.Where(p => p.Name.ToLowerInvariant().Contains(term) || (p.Description ?? string.Empty).ToLowerInvariant().Contains(term));
+            searchTerms = SearchTerms(search);
+            query = query.Where(p => MatchesAll(searchTerms, KeyFields(p) + " " + SecondaryFields(p)));
         }
 
         if (categoryIds != null)
@@ -74,6 +88,9 @@ public class ProductsController : ControllerBase
         if (featured.HasValue)
             query = query.Where(p => p.IsFeatured == featured.Value);
 
+        if (onSale == true)
+            query = query.Where(p => p.DiscountPrice.HasValue && p.DiscountPrice.Value < p.Price);
+
         if (minPrice.HasValue)
             query = query.Where(p => (p.DiscountPrice ?? p.Price) >= minPrice.Value);
 
@@ -86,15 +103,15 @@ public class ProductsController : ControllerBase
             "price-desc" => query.OrderByDescending(p => p.DiscountPrice ?? p.Price),
             "name" or "name-asc" => query.OrderBy(p => p.Name),
             "popular" => query.OrderByDescending(p => p.Reviews.Count).ThenByDescending(p => p.CreatedAt),
+            // Name, brand, category and SKU matches come before products that only mention the words in their description.
+            _ when searchTerms.Length > 0 => query.OrderByDescending(p => MatchesAll(searchTerms, KeyFields(p))).ThenByDescending(p => p.CreatedAt),
             _ => query.OrderByDescending(p => p.CreatedAt)
         };
 
         var total = query.Count();
         var pageItems = query.Skip((page - 1) * pageSize).Take(pageSize).ToList();
 
-        var categoryMap = categories.ToDictionary(c => c.Id);
-        var brandMap = brands.ToDictionary(b => b.Id);
-        var dtos = pageItems.Select(p => MapToListDto(p, categoryMap, brandMap)).ToList();
+        var dtos = pageItems.Select(p => MapToListDto(p, categoryById, brandById)).ToList();
 
         return Ok(new PagedResult<ProductListDto>(dtos, total, page, pageSize, (int)Math.Ceiling((double)total / pageSize)));
     }
@@ -416,6 +433,21 @@ public class ProductsController : ControllerBase
         p.CategoryId,
         categoryMap.GetValueOrDefault(p.CategoryId)?.Slug ?? string.Empty
     );
+
+    // Lower-cased words without hyphens or a plural "s": "Wi-Fi cameras" becomes ["wifi", "camera"].
+    internal static string[] SearchTerms(string search) => search
+        .ToLowerInvariant()
+        .Replace("-", "")
+        .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+        .Select(t => t.Length > 3 && t.EndsWith('s') && !t.EndsWith("ss") ? t[..^1] : t)
+        .Distinct()
+        .ToArray();
+
+    internal static bool MatchesAll(string[] terms, string text)
+    {
+        var haystack = text.ToLowerInvariant().Replace("-", "");
+        return terms.All(haystack.Contains);
+    }
 
     private static HashSet<int> GetCategoryAndDescendantIds(string slug, List<Category> categories)
     {

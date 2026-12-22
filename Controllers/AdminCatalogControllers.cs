@@ -179,17 +179,22 @@ public class ProductGroupsController : ControllerBase
             .ToDictionary(group => group.Key, group => group.Max(purchase => purchase.PurchaseDate));
         var packageSales = new Dictionary<int, int>();
         var productSales = new Dictionary<int, int>();
+        // Products bought on their own, to separate products that appear in the same number of orders.
+        var directSales = new Dictionary<int, int>();
+        // Sales count orders, not units: one order for 300 metres of cable is one sale.
         foreach (var order in orders)
         {
-            foreach (var item in order.Items)
-                productSales[item.ProductId] = productSales.GetValueOrDefault(item.ProductId) + item.Quantity;
+            foreach (var id in order.Items.Select(item => item.ProductId).Distinct())
+                directSales[id] = directSales.GetValueOrDefault(id) + 1;
 
-            foreach (var package in order.Packages)
-            {
-                packageSales[package.PackageId] = packageSales.GetValueOrDefault(package.PackageId) + package.Quantity;
-                foreach (var item in package.Items)
-                    productSales[item.ProductId] = productSales.GetValueOrDefault(item.ProductId) + item.Quantity * package.Quantity;
-            }
+            foreach (var id in order.Packages.Select(package => package.PackageId).Distinct())
+                packageSales[id] = packageSales.GetValueOrDefault(id) + 1;
+
+            var orderedProductIds = order.Items.Select(item => item.ProductId)
+                .Concat(order.Packages.SelectMany(package => package.Items.Select(item => item.ProductId)))
+                .Distinct();
+            foreach (var id in orderedProductIds)
+                productSales[id] = productSales.GetValueOrDefault(id) + 1;
         }
 
         List<ProductListDto> Build(string key) => groups
@@ -244,6 +249,8 @@ public class ProductGroupsController : ControllerBase
             .ToList();
         var bestSellingProducts = products
             .OrderByDescending(p => productSales.GetValueOrDefault(p.Id))
+            .ThenByDescending(p => directSales.GetValueOrDefault(p.Id))
+            .ThenByDescending(p => p.DiscountPrice ?? p.Price)
             .ThenByDescending(p => p.CreatedAt)
             .Take(5)
             .Select(ToProductDto)

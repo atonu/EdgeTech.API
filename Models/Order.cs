@@ -38,6 +38,8 @@ public class Order
     public int EmiCompletedMonths { get; set; }
     public decimal? EmiMonthlyAmount { get; set; }
     public string? EmiBank { get; set; }
+    // Secret handed back when the order is placed so the buyer (guest or not) can open the invoice.
+    public string? InvoiceToken { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
 

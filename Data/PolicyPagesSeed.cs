@@ -14,7 +14,7 @@ public static class PolicyPagesSeed
             {
                 Slug = "terms",
                 Title = "Terms and Conditions",
-                Subtitle = "Please review the legal terms governing purchases, warranties, delivery timelines, and services on EdgeTech.",
+                Subtitle = "Please review the legal terms governing purchases, warranties, delivery timelines, and services on EdgeTechBD.",
                 Badge = "Legal & Compliance",
                 LastUpdated = "August 2026",
                 UpdatedAt = DateTime.UtcNow,
@@ -24,7 +24,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 1,
                         Title = "1. Company Information & Legal Status",
-                        Body = "EdgeTech Solutions (\"EdgeTech\", \"we\", \"our\", \"us\") operates this online commerce platform specializing in professional CCTV surveillance, security systems, IP cameras, DVR/NVR hardware, networking, and comprehensive IT solutions across Bangladesh.",
+                        Body = "EdgeTech Solutions (\"EdgeTechBD\", \"we\", \"our\", \"us\") operates this online commerce platform specializing in professional CCTV surveillance, security systems, IP cameras, DVR/NVR hardware, networking, and comprehensive IT solutions across Bangladesh.",
                         HighlightTitle = "Registered Business Information",
                         HighlightText = "Registered Name: EdgeTech Solutions\nTrade License Number: TRAD/DNCC/042819/2023 (Dhaka North City Corporation)\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216.\nDirect Contact: +880 1329-661250 | info@edgetech.com.bd"
                     },
@@ -55,7 +55,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 5,
                         Title = "5. Third-Party Advertisements & Data Protection",
-                        Body = "EdgeTech maintains a strictly focused commercial store. No unauthorized third-party advertisements are published on our platform. In the event any external third-party links or advertisements appear, EdgeTech assumes merchant responsibility for ensuring our platform remains secure, but cannot control third-party destinations.\n\nFurthermore, EdgeTech strictly safeguards all customer personally identifiable information (PII). We do not sell, rent, or unauthorizedly disclose customer details to any third-party advertisers. All data handling complies with our Privacy Policy."
+                        Body = "EdgeTechBD maintains a strictly focused commercial store. No unauthorized third-party advertisements are published on our platform. In the event any external third-party links or advertisements appear, EdgeTechBD assumes merchant responsibility for ensuring our platform remains secure, but cannot control third-party destinations.\n\nFurthermore, EdgeTechBD strictly safeguards all customer personally identifiable information (PII). We do not sell, rent, or unauthorizedly disclose customer details to any third-party advertisers. All data handling complies with our Privacy Policy."
                     },
                     new PolicySection
                     {
@@ -77,7 +77,7 @@ public static class PolicyPagesSeed
             {
                 Slug = "privacy",
                 Title = "Privacy Policy",
-                Subtitle = "Your privacy and security are paramount. Learn how EdgeTech collects, protects, and handles your data.",
+                Subtitle = "Your privacy and security are paramount. Learn how EdgeTechBD collects, protects, and handles your data.",
                 Badge = "Data Protection & Privacy",
                 LastUpdated = "August 2026",
                 UpdatedAt = DateTime.UtcNow,
@@ -87,7 +87,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 1,
                         Title = "1. Commitment to Privacy",
-                        Body = "EdgeTech Solutions (\"EdgeTech\", \"we\", \"our\") is committed to protecting your personal information. This Privacy Policy details how we collect, store, utilize, and protect your information when you visit or place orders on our official website."
+                        Body = "EdgeTech Solutions (\"EdgeTechBD\", \"we\", \"our\") is committed to protecting your personal information. This Privacy Policy details how we collect, store, utilize, and protect your information when you visit or place orders on our official website."
                     },
                     new PolicySection
                     {
@@ -106,7 +106,7 @@ public static class PolicyPagesSeed
                         Order = 3,
                         Title = "3. Third-Party Advertisements & Non-Disclosure",
                         HighlightTitle = "Strict Data Protection Standard",
-                        HighlightText = "EdgeTech does not allow unauthorized third-party advertisements on our platform. We strictly do not sell, trade, monetize, or disclose customer personal information to any third-party advertisers or marketing brokers. Any information provided by customers is handled with merchant-level responsibility and used exclusively for fulfilling orders and customer support."
+                        HighlightText = "EdgeTechBD does not allow unauthorized third-party advertisements on our platform. We strictly do not sell, trade, monetize, or disclose customer personal information to any third-party advertisers or marketing brokers. Any information provided by customers is handled with merchant-level responsibility and used exclusively for fulfilling orders and customer support."
                     },
                     new PolicySection
                     {
@@ -123,7 +123,7 @@ public static class PolicyPagesSeed
                         {
                             new PolicySubItem
                             {
-                                Title = "EdgeTech Privacy Officer",
+                                Title = "EdgeTechBD Privacy Officer",
                                 Text = "Company: EdgeTech Solutions (Trade License: TRAD/DNCC/042819/2023)\nAddress: 373, South Monipur, Mirpur-2, Dhaka 1216.\nEmail: privacy@edgetech.com.bd | info@edgetech.com.bd\nDirect Helpline: +880 1329-661250"
                             }
                         }
@@ -192,7 +192,7 @@ public static class PolicyPagesSeed
             new PolicyPage
             {
                 Slug = "about",
-                Title = "About EdgeTech",
+                Title = "About EdgeTechBD",
                 Subtitle = "Empowering businesses, homes, and institutions across Bangladesh with smart surveillance, enterprise networking, and modern IT infrastructure.",
                 Badge = "Company Profile",
                 LastUpdated = "",

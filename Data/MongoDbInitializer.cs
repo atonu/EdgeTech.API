@@ -1,5 +1,7 @@
 using EdgeTech.API.Models;
 using Microsoft.AspNetCore.Identity;
+using System.Text.RegularExpressions;
+using MongoDB.Bson;
 using MongoDB.Driver;
 
 namespace EdgeTech.API.Data;
@@ -14,6 +16,44 @@ public static class MongoDbInitializer
         await db.Products.UpdateManyAsync(
             Builders<Product>.Filter.Lte(p => p.Stock, 0) & Builders<Product>.Filter.Exists(p => p.Availability, false),
             Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
+        await RenameBrandInPolicyPagesAsync(db);
+    }
+
+    // The brand is EdgeTechBD. Rename brand mentions in saved policy pages (admin-editable, so the seed
+    // alone doesn't reach existing databases). "EdgeTech Solutions" is the registered company name and stays.
+    // Idempotent: already-renamed text no longer matches.
+    private static readonly Regex OldBrand = new(@"EdgeTech(?!BD| Solutions|[A-Za-z]|\.[A-Za-z])", RegexOptions.Compiled);
+
+    private static async Task RenameBrandInPolicyPagesAsync(MongoDbContext db)
+    {
+        var pages = db.Database.GetCollection<BsonDocument>("policyPages");
+        foreach (var page in await pages.Find(FilterDefinition<BsonDocument>.Empty).ToListAsync())
+        {
+            if (RenameStrings(page))
+                await pages.ReplaceOneAsync(Builders<BsonDocument>.Filter.Eq("_id", page["_id"]), page);
+        }
+    }
+
+    private static bool RenameStrings(BsonValue value)
+    {
+        var changed = false;
+        if (value is BsonDocument doc)
+        {
+            foreach (var name in doc.Names.ToList())
+            {
+                if (doc[name] is BsonString s && OldBrand.IsMatch(s.Value)) { doc[name] = OldBrand.Replace(s.Value, "EdgeTechBD"); changed = true; }
+                else changed |= RenameStrings(doc[name]);
+            }
+        }
+        else if (value is BsonArray arr)
+        {
+            for (var i = 0; i < arr.Count; i++)
+            {
+                if (arr[i] is BsonString s && OldBrand.IsMatch(s.Value)) { arr[i] = OldBrand.Replace(s.Value, "EdgeTechBD"); changed = true; }
+                else changed |= RenameStrings(arr[i]);
+            }
+        }
+        return changed;
     }
 
     private static async Task CreateIndexesAsync(MongoDbContext db)

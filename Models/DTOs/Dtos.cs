@@ -115,7 +115,8 @@ public record OrderDto(
     string? EmiBank = null,
     List<OrderPackageDto>? Packages = null,
     List<OrderServiceDto>? Services = null,
-    decimal CodCharge = 0
+    decimal CodCharge = 0,
+    PaymentStatus PaymentStatus = PaymentStatus.Pending
 );
 public record OrderItemDto(int Id, int ProductId, string ProductName, string? ImageUrl, decimal UnitPrice, int Quantity);
 public record UpdateOrderStatusRequest(OrderStatus Status);

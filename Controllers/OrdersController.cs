@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using EdgeTech.API.Data;
 using EdgeTech.API.Models;
@@ -252,6 +253,7 @@ public class OrdersController : ControllerBase
                 p => soldOutIds.Contains(p.Id),
                 Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
 
+        order.InvoiceToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
         await _db.Orders.InsertOneAsync(order);
 
         if (string.Equals(req.PaymentMethod, "cod", StringComparison.OrdinalIgnoreCase))
@@ -276,13 +278,13 @@ public class OrdersController : ControllerBase
                 await _ssl.MarkUnpaidAsync(order.OrderNumber, PaymentStatus.Failed); // releases the stock again
                 return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Could not start online payment: {error}" });
             }
-            return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, gatewayUrl });
+            return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken, gatewayUrl });
         }
 
         if (userId != null && (cartItems.Count > 0 || packageRequests.Count > 0))
             await _db.CartItems.DeleteManyAsync(ci => ci.UserId == userId);
 
-        return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber });
+        return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken });
     }
 
     // Manual override for admins. Customer payments are confirmed only through the SSLCommerz validation API.
@@ -339,6 +341,22 @@ public class OrdersController : ControllerBase
             .ToListAsync();
 
         return Ok(await MapOrdersToDtos(orders));
+    }
+
+    // Invoice for the order just placed: works for guests, gated by the token returned from PlaceOrder.
+    [HttpGet("invoice")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetInvoiceOrder([FromQuery] string orderNumber, [FromQuery] string token)
+    {
+        if (string.IsNullOrWhiteSpace(orderNumber) || string.IsNullOrWhiteSpace(token)) return NotFound();
+        var number = orderNumber.Trim().TrimStart('#');
+        var order = await _db.Orders.Find(o => o.OrderNumber == number).FirstOrDefaultAsync();
+        if (order?.InvoiceToken == null
+            || !CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(order.InvoiceToken), System.Text.Encoding.UTF8.GetBytes(token.Trim())))
+            return NotFound();
+
+        var dto = (await MapOrdersToDtos([order])).First();
+        return Ok(dto with { AdminNotes = null });
     }
 
     [HttpGet("{id}")]
@@ -531,7 +549,8 @@ public class OrdersController : ControllerBase
                     service.Quantity,
                     service.IsPerUnit
                 )).ToList(),
-                o.CodCharge
+                o.CodCharge,
+                o.PaymentStatus
             );
         }).ToList();
     }

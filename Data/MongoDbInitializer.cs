@@ -19,6 +19,7 @@ public static class MongoDbInitializer
         await RenameBrandInPolicyPagesAsync(db);
         await AddLeadsToPrivacyPolicyAsync(db);
         await CorrectCompanyFactsAsync(db);
+        await CorrectReturnsAndDiskSizeAsync(db);
     }
 
     // The brand is EdgeTechBD. Rename brand mentions in saved policy pages (admin-editable, so the seed
@@ -92,6 +93,39 @@ public static class MongoDbInitializer
         if (invoice != null && oldLicense.IsMatch(invoice.ConfigJson))
             await db.InvoiceSettings.UpdateOneAsync(i => i.Id == invoice.Id,
                 Builders<InvoiceSettings>.Update.Set(i => i.ConfigJson, oldLicense.Replace(invoice.ConfigJson, license)));
+
+        await db.Counters.InsertOneAsync(new Counter { Id = marker, Value = 1 });
+    }
+
+    // The owner confirmed: returns within 7 days (48 hours is only a request), and package hard disks are 500GB, not 5000GB.
+    // Runs once; admins can edit the texts afterwards.
+    private static async Task CorrectReturnsAndDiskSizeAsync(MongoDbContext db)
+    {
+        const string marker = "migration:returns-and-disk-size";
+        if (await db.Counters.Find(c => c.Id == marker).AnyAsync()) return;
+
+        (string Old, string New)[] texts =
+        [
+            ("Customers are protected by our standard 7 to 10 working days return and refund policy. If an item arrives physically damaged, missing parts, or non-functional, please file a claim within 48 hours. Detailed terms are available on our Return & Refund Policy page.",
+             "You can return a product within 7 days of receiving it. If an item arrives damaged, with missing parts or not working, please tell us within 48 hours so we can help you faster. Approved returns and refunds are processed within 7 to 10 working days. Detailed terms are available on our Return & Refund Policy page."),
+            ("Return claims must be submitted to our support team within 48 hours of receiving the package for prompt handling.",
+             "You can return a product within 7 days of receiving it. Please report any problem within 48 hours of receiving the package, so we can help you faster."),
+        ];
+        var pages = db.Database.GetCollection<BsonDocument>("policyPages");
+        foreach (var page in await pages.Find(FilterDefinition<BsonDocument>.Empty).ToListAsync())
+        {
+            if (RewriteStrings(page, text => texts.Aggregate(text, (current, t) => current.Replace(t.Old, t.New))))
+                await pages.ReplaceOneAsync(Builders<BsonDocument>.Filter.Eq("_id", page["_id"]), page);
+        }
+        await db.PolicyPages.UpdateManyAsync(p => p.Slug == "terms" || p.Slug == "refund-policy",
+            Builders<PolicyPage>.Update.Set(p => p.LastUpdated, "December 2026"));
+
+        foreach (var package in await db.Packages.Find(_ => true).ToListAsync())
+        {
+            var description = Regex.Replace(package.Description ?? "", @"\b5000\s*GB\b", "500GB");
+            if (description != (package.Description ?? ""))
+                await db.Packages.UpdateOneAsync(p => p.Id == package.Id, Builders<Package>.Update.Set(p => p.Description, description));
+        }
 
         await db.Counters.InsertOneAsync(new Counter { Id = marker, Value = 1 });
     }

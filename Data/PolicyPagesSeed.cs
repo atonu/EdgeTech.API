@@ -49,7 +49,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 4,
                         Title = "4. Return and Refund Guarantee",
-                        Body = "Customers are protected by our standard 7 to 10 working days return and refund policy. If an item arrives physically damaged, missing parts, or non-functional, please file a claim within 48 hours. Detailed terms are available on our Return & Refund Policy page."
+                        Body = "You can return a product within 7 days of receiving it. If an item arrives damaged, with missing parts or not working, please tell us within 48 hours so we can help you faster. Approved returns and refunds are processed within 7 to 10 working days. Detailed terms are available on our Return & Refund Policy page."
                     },
                     new PolicySection
                     {
@@ -169,7 +169,7 @@ public static class PolicyPagesSeed
                         SubItems = new List<PolicySubItem>
                         {
                             new PolicySubItem { Title = "Original Packaging Required", Text = "Products must be returned in their original box with all warranty cards, user manuals, accessories, and uncompromised serial numbers / barcodes." },
-                            new PolicySubItem { Title = "Notification Window", Text = "Return claims must be submitted to our support team within 48 hours of receiving the package for prompt handling." }
+                            new PolicySubItem { Title = "Notification Window", Text = "You can return a product within 7 days of receiving it. Please report any problem within 48 hours of receiving the package, so we can help you faster." }
                         }
                     },
                     new PolicySection

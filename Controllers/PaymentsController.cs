@@ -26,7 +26,7 @@ public class PaymentsController : ControllerBase
 
         return order?.PaymentStatus == PaymentStatus.Paid
             ? Redirect303($"/checkout/success?orderNumber={Uri.EscapeDataString(order.OrderNumber ?? tranId)}&paid=1")
-            : Redirect303($"/checkout/payment-failed?orderNumber={Uri.EscapeDataString(tranId)}&reason=unverified");
+            : Redirect303($"/checkout/payment-failed?orderNumber={Uri.EscapeDataString(SslCommerzService.OrderNumberOf(tranId))}&reason=unverified");
     }
 
     [HttpPost("fail")]
@@ -58,7 +58,7 @@ public class PaymentsController : ControllerBase
         var form = await Request.ReadFormAsync();
         var tranId = form["tran_id"].ToString();
         // Unauthenticated browser post: only cancel the order (and release stock) if SSLCommerz signed it.
-        var path = $"/checkout/payment-failed?orderNumber={Uri.EscapeDataString(tranId)}&reason={reason}";
+        var path = $"/checkout/payment-failed?orderNumber={Uri.EscapeDataString(SslCommerzService.OrderNumberOf(tranId))}&reason={reason}";
         if (_ssl.IsSignatureValid(form))
         {
             await _ssl.MarkUnpaidAsync(tranId, status);

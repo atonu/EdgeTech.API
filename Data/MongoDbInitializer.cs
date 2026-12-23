@@ -17,6 +17,8 @@ public static class MongoDbInitializer
             Builders<Product>.Filter.Lte(p => p.Stock, 0) & Builders<Product>.Filter.Exists(p => p.Availability, false),
             Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
         await RenameBrandInPolicyPagesAsync(db);
+        await AddLeadsToPrivacyPolicyAsync(db);
+        await CorrectCompanyFactsAsync(db);
     }
 
     // The brand is EdgeTechBD. Rename brand mentions in saved policy pages (admin-editable, so the seed
@@ -29,28 +31,88 @@ public static class MongoDbInitializer
         var pages = db.Database.GetCollection<BsonDocument>("policyPages");
         foreach (var page in await pages.Find(FilterDefinition<BsonDocument>.Empty).ToListAsync())
         {
-            if (RenameStrings(page))
+            if (RewriteStrings(page, text => OldBrand.Replace(text, "EdgeTechBD")))
                 await pages.ReplaceOneAsync(Builders<BsonDocument>.Filter.Eq("_id", page["_id"]), page);
         }
     }
 
-    private static bool RenameStrings(BsonValue value)
+    // Checkout now saves unfinished orders, so the privacy policy has to say so. Runs once; admins can edit the text afterwards.
+    private static async Task AddLeadsToPrivacyPolicyAsync(MongoDbContext db)
+    {
+        const string marker = "migration:privacy-leads";
+        if (await db.Counters.Find(c => c.Id == marker).AnyAsync()) return;
+
+        var page = await db.PolicyPages.Find(p => p.Slug == "privacy").FirstOrDefaultAsync();
+        var section = page?.Sections.FirstOrDefault(s => s.Title.Contains("Information We Collect", StringComparison.OrdinalIgnoreCase));
+        if (page == null || section == null) return;
+
+        section.ListItems ??= [];
+        section.ListItems.Add("Unfinished Checkout Details: If you enter a valid mobile number at checkout but do not finish the order, we save your name, mobile number, address and cart so that we can contact you about that order. We delete these details automatically after 90 days, or sooner if you press \"Clear\" at checkout. To make your next order faster, your name, mobile number and address are also kept in your own browser until you clear them.");
+        page.LastUpdated = "December 2026";
+        page.UpdatedAt = DateTime.UtcNow;
+        await db.PolicyPages.ReplaceOneAsync(p => p.Id == page.Id, page);
+        await db.Counters.InsertOneAsync(new Counter { Id = marker, Value = 1 });
+    }
+
+    // Saved pages disagreed about the trade license and the delivery time. The owner confirmed the footer's values.
+    // Runs once; admins can edit the texts afterwards.
+    private static async Task CorrectCompanyFactsAsync(MongoDbContext db)
+    {
+        const string marker = "migration:company-facts";
+        if (await db.Counters.Find(c => c.Id == marker).AnyAsync()) return;
+
+        const string license = "TRAD/DNCC/111962/2022";
+        var oldLicense = new Regex(@"TRAD/DNCC/042819/\d{4}");
+        (string Old, string New)[] texts =
+        [
+            ("5 working days from order confirmation", "3 days from order confirmation"),
+            ("10 working days across all divisions", "7 days across all divisions"),
+            ("within 5 days in Dhaka and 10 days nationwide", "within 3 days in Dhaka and 7 days nationwide"),
+            ("Inside Dhaka 5 Days • Outside Dhaka 10 Days", "Inside Dhaka 3 Days • Outside Dhaka 7 Days"),
+            ("Inside Dhaka 5 Days • Nationwide 10 Days", "Inside Dhaka 3 Days • Nationwide 7 Days"),
+            ("Inside Dhaka: 5 Days | Outside Dhaka: 10 Days", "Inside Dhaka: 3 Days | Outside Dhaka: 7 Days"),
+            ("Outside Dhaka: 7Days", "Outside Dhaka: 7 Days"),
+        ];
+        string Correct(string text)
+        {
+            text = oldLicense.Replace(text, license);
+            foreach (var (from, to) in texts) text = text.Replace(from, to);
+            return text.Contains("আমি ভাত খাই") ? text.Replace("আমি ভাত খাই", "").TrimEnd() : text; // test text in the privacy policy
+        }
+
+        var pages = db.Database.GetCollection<BsonDocument>("policyPages");
+        foreach (var page in await pages.Find(FilterDefinition<BsonDocument>.Empty).ToListAsync())
+        {
+            if (RewriteStrings(page, Correct))
+                await pages.ReplaceOneAsync(Builders<BsonDocument>.Filter.Eq("_id", page["_id"]), page);
+        }
+        await db.PolicyPages.UpdateOneAsync(p => p.Slug == "terms", Builders<PolicyPage>.Update.Set(p => p.LastUpdated, "December 2026"));
+
+        var invoice = await db.InvoiceSettings.Find(i => i.Id == InvoiceSettings.SingletonId).FirstOrDefaultAsync();
+        if (invoice != null && oldLicense.IsMatch(invoice.ConfigJson))
+            await db.InvoiceSettings.UpdateOneAsync(i => i.Id == invoice.Id,
+                Builders<InvoiceSettings>.Update.Set(i => i.ConfigJson, oldLicense.Replace(invoice.ConfigJson, license)));
+
+        await db.Counters.InsertOneAsync(new Counter { Id = marker, Value = 1 });
+    }
+
+    private static bool RewriteStrings(BsonValue value, Func<string, string> rewrite)
     {
         var changed = false;
         if (value is BsonDocument doc)
         {
             foreach (var name in doc.Names.ToList())
             {
-                if (doc[name] is BsonString s && OldBrand.IsMatch(s.Value)) { doc[name] = OldBrand.Replace(s.Value, "EdgeTechBD"); changed = true; }
-                else changed |= RenameStrings(doc[name]);
+                if (doc[name] is BsonString s) { var text = rewrite(s.Value); if (text != s.Value) { doc[name] = text; changed = true; } }
+                else changed |= RewriteStrings(doc[name], rewrite);
             }
         }
         else if (value is BsonArray arr)
         {
             for (var i = 0; i < arr.Count; i++)
             {
-                if (arr[i] is BsonString s && OldBrand.IsMatch(s.Value)) { arr[i] = OldBrand.Replace(s.Value, "EdgeTechBD"); changed = true; }
-                else changed |= RenameStrings(arr[i]);
+                if (arr[i] is BsonString s) { var text = rewrite(s.Value); if (text != s.Value) { arr[i] = text; changed = true; } }
+                else changed |= RewriteStrings(arr[i], rewrite);
             }
         }
         return changed;
@@ -100,6 +162,10 @@ public static class MongoDbInitializer
                 new CreateIndexOptions { Unique = true }));
 
         await db.Orders.Indexes.CreateOneAsync(new CreateIndexModel<Order>(Builders<Order>.IndexKeys.Ascending(o => o.UserId)));
+        await db.Orders.Indexes.CreateOneAsync(new CreateIndexModel<Order>(Builders<Order>.IndexKeys.Ascending(o => o.OrderNumber)));
+        // Unfinished checkouts delete themselves 90 days after the last change.
+        await db.Leads.Indexes.CreateOneAsync(new CreateIndexModel<Lead>(Builders<Lead>.IndexKeys.Ascending(l => l.UpdatedAt),
+            new CreateIndexOptions { ExpireAfter = TimeSpan.FromDays(90) }));
         await db.PackageBuilds.Indexes.CreateOneAsync(new CreateIndexModel<PackageBuild>(Builders<PackageBuild>.IndexKeys.Ascending(p => p.UserId)));
         await db.Packages.Indexes.CreateOneAsync(new CreateIndexModel<Package>(Builders<Package>.IndexKeys.Ascending(p => p.IsActive)));
         await db.PolicyPages.Indexes.CreateOneAsync(

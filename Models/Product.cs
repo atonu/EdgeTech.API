@@ -14,9 +14,11 @@ public class Product
     public decimal Price { get; set; }
     public decimal? DiscountPrice { get; set; }
     public string? SKU { get; set; }
+    // Can go below 0: -3 means three units are sold that you do not have yet.
     public int Stock { get; set; }
-    // Shown to customers as-is; the admin's choice always wins. Orders that take stock to 0 set OutOfStock
-    // (OrdersController), and a cancelled online payment that puts stock back sets InStock again (SslCommerzService).
+    public int? LowStockLevel { get; set; } // null: AdminStockController.DefaultLowStockLevel
+    // Shown to customers as-is; the admin's choice always wins. An order that takes stock to 0 sets OutOfStock,
+    // and a cancelled order that puts stock back sets InStock again (OrderLinesService).
     public ProductAvailability Availability { get; set; } = ProductAvailability.InStock;
     public bool IsFeatured { get; set; }
     public bool IsActive { get; set; } = true;

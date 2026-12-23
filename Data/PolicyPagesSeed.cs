@@ -26,7 +26,7 @@ public static class PolicyPagesSeed
                         Title = "1. Company Information & Legal Status",
                         Body = "EdgeTech Solutions (\"EdgeTechBD\", \"we\", \"our\", \"us\") operates this online commerce platform specializing in professional CCTV surveillance, security systems, IP cameras, DVR/NVR hardware, networking, and comprehensive IT solutions across Bangladesh.",
                         HighlightTitle = "Registered Business Information",
-                        HighlightText = "Registered Name: EdgeTech Solutions\nTrade License Number: TRAD/DNCC/042819/2023 (Dhaka North City Corporation)\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216.\nDirect Contact: +880 1329-661250 | info@edgetech.com.bd"
+                        HighlightText = "Registered Name: EdgeTech Solutions\nTrade License Number: TRAD/DNCC/111962/2022 (Dhaka North City Corporation)\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216.\nDirect Contact: +880 1329-661250 | info@edgetech.com.bd"
                     },
                     new PolicySection
                     {
@@ -35,8 +35,8 @@ public static class PolicyPagesSeed
                         Body = "We partner with premier nationwide logistics couriers to ensure fast and secure doorstep delivery for all equipment orders:",
                         SubItems = new List<PolicySubItem>
                         {
-                            new PolicySubItem { Title = "Inside Dhaka City", Text = "Standard delivery timeline is 5 working days from order confirmation and verification." },
-                            new PolicySubItem { Title = "Outside Dhaka / Nationwide", Text = "Standard delivery timeline is 10 working days across all divisions and districts in Bangladesh." }
+                            new PolicySubItem { Title = "Inside Dhaka City", Text = "Standard delivery timeline is 3 days from order confirmation and verification." },
+                            new PolicySubItem { Title = "Outside Dhaka / Nationwide", Text = "Standard delivery timeline is 7 days across all divisions and districts in Bangladesh." }
                         }
                     },
                     new PolicySection
@@ -124,7 +124,7 @@ public static class PolicyPagesSeed
                             new PolicySubItem
                             {
                                 Title = "EdgeTechBD Privacy Officer",
-                                Text = "Company: EdgeTech Solutions (Trade License: TRAD/DNCC/042819/2023)\nAddress: 373, South Monipur, Mirpur-2, Dhaka 1216.\nEmail: privacy@edgetech.com.bd | info@edgetech.com.bd\nDirect Helpline: +880 1329-661250"
+                                Text = "Company: EdgeTech Solutions (Trade License: TRAD/DNCC/111962/2022)\nAddress: 373, South Monipur, Mirpur-2, Dhaka 1216.\nEmail: privacy@edgetech.com.bd | info@edgetech.com.bd\nDirect Helpline: +880 1329-661250"
                             }
                         }
                     }
@@ -205,7 +205,7 @@ public static class PolicyPagesSeed
                         Title = "Company Overview & Legal Identity",
                         Body = "Founded in 2015, EdgeTech Solutions has grown to become one of Bangladesh's premier authorized distributors and system integrators for top-tier security and surveillance hardware, including Dahua, Hikvision, Uniview, TP-Link, and Western Digital.",
                         HighlightTitle = "Mandatory Trade License & Registration Details",
-                        HighlightText = "Company Name: EdgeTech Solutions\nTrade License Number: TRAD/DNCC/042819/2023 (DNCC Registered)\nBusiness Type: Information Technology, CCTV Surveillance & Electronic Security Equipment\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216.\nOfficial Hotline: +880 1329-661250 | Email: info@edgetech.com.bd"
+                        HighlightText = "Company Name: EdgeTech Solutions\nTrade License Number: TRAD/DNCC/111962/2022 (DNCC Registered)\nBusiness Type: Information Technology, CCTV Surveillance & Electronic Security Equipment\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216.\nOfficial Hotline: +880 1329-661250 | Email: info@edgetech.com.bd"
                     },
                     new PolicySection
                     {
@@ -226,7 +226,7 @@ public static class PolicyPagesSeed
                         SubItems = new List<PolicySubItem>
                         {
                             new PolicySubItem { Title = "100% Genuine Products", Text = "Every camera, NVR, DVR, and cable is sourced directly from certified authorized manufacturers with official Bangladesh warranty." },
-                            new PolicySubItem { Title = "Transparent Timelines", Text = "Guaranteed delivery within 5 days in Dhaka and 10 days nationwide, backed by our 7 to 10 working days return & refund assurance." },
+                            new PolicySubItem { Title = "Transparent Timelines", Text = "Guaranteed delivery within 3 days in Dhaka and 7 days nationwide, backed by our 7 to 10 working days return & refund assurance." },
                             new PolicySubItem { Title = "Flexible Payment & EMI", Text = "Secure payments through SSLCommerz, bKash, Nagad, and 3 to 36 months EMI facilities across major Bangladeshi banks." },
                             new PolicySubItem { Title = "Certified Support", Text = "Dedicated technical engineers ready to assist with remote diagnostics, on-site setup, and Build Your Solution recommendations." }
                         }
@@ -250,7 +250,7 @@ public static class PolicyPagesSeed
                         Order = 1,
                         Title = "Registered Business Details",
                         HighlightTitle = "Trade License & Registered Address (DNCC)",
-                        HighlightText = "Company Name: EdgeTech Solutions\nTrade License No: TRAD/DNCC/042819/2023\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216."
+                        HighlightText = "Company Name: EdgeTech Solutions\nTrade License No: TRAD/DNCC/111962/2022\nRegistered Office: 373, South Monipur, Mirpur-2, Dhaka 1216."
                     },
                     new PolicySection
                     {
@@ -290,7 +290,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 2,
                         Title = "Express Fast Delivery",
-                        Body = "Inside Dhaka 5 Days • Nationwide 10 Days",
+                        Body = "Inside Dhaka 3 Days • Nationwide 7 Days",
                         HighlightTitle = "EXPRESS",
                         HighlightText = "🚚"
                     },
@@ -344,7 +344,7 @@ public static class PolicyPagesSeed
                     {
                         Order = 1,
                         Title = "Fast Delivery",
-                        Body = "Inside Dhaka 5 Days • Outside Dhaka 10 Days nationwide express shipping.",
+                        Body = "Inside Dhaka 3 Days • Outside Dhaka 7 Days nationwide express shipping.",
                         HighlightTitle = "DELIVERY",
                         HighlightText = "🚚"
                     },
@@ -400,8 +400,8 @@ public static class PolicyPagesSeed
                         Id = "compliance",
                         Order = 3,
                         Title = "Compliance Disclosures",
-                        HighlightTitle = "TRAD/DNCC/042819/2023",
-                        HighlightText = "Inside Dhaka: 5 Days | Outside Dhaka: 10 Days",
+                        HighlightTitle = "TRAD/DNCC/111962/2022",
+                        HighlightText = "Inside Dhaka: 3 Days | Outside Dhaka: 7 Days",
                         Body = "7 to 10 Working Days"
                     }
                 }

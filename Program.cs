@@ -72,9 +72,19 @@ builder.Services.AddAuthorization();
 builder.Services.AddScoped<IJwtService, JwtService>();
 builder.Services.AddScoped<IBlobStorageService, BlobStorageService>();
 builder.Services.AddScoped<IIdGeneratorService, IdGeneratorService>();
+builder.Services.AddScoped<OrderLinesService>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    // Per visitor. High enough for several buyers behind one mobile network address.
+    options.AddPolicy("leads", context => System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+        context.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim() ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions { PermitLimit = 60, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.Configure<MetaOptions>(builder.Configuration.GetSection("Meta"));
 builder.Services.AddHttpClient<IMetaConversionsService, MetaConversionsService>();
 builder.Services.AddSingleton<IMetaConversionQueue, MetaConversionQueue>();
+builder.Services.Configure<DeliveryOptions>(builder.Configuration.GetSection("Delivery"));
 builder.Services.Configure<SslCommerzOptions>(builder.Configuration.GetSection("SslCommerz"));
 builder.Services.AddHttpClient<SslCommerzService>(c => c.Timeout = TimeSpan.FromSeconds(30));
 
@@ -176,6 +186,7 @@ app.UseSwaggerUI();
 app.UseCors("AllowFrontend");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseRateLimiter();
 app.MapControllers();
 
 app.Run();

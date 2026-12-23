@@ -14,15 +14,21 @@ public class Order
     public string CustomerEmail { get; set; } = string.Empty;
     public string CustomerPhone { get; set; } = string.Empty;
     public bool IsGuestOrder { get; set; }
-    public decimal TotalAmount { get; set; } // includes CodCharge
+    public decimal TotalAmount { get; set; } // includes CodCharge and DeliveryCharge
     public decimal CodCharge { get; set; } // 1% of the goods total, cash on delivery only
+    public DeliveryArea? DeliveryArea { get; set; } // null: older order, or services only
+    public decimal DeliveryCharge { get; set; }
     public string ShippingAddress { get; set; } = string.Empty; // JSON
     public string? Notes { get; set; }
     public string? AdminNotes { get; set; }
     public string? PaymentMethod { get; set; }
     public string? TransactionId { get; set; }
+    // True once a cancelled or unpaid order has put its products back, so the count changes only once.
+    public bool StockReturned { get; set; }
     public PaymentStatus PaymentStatus { get; set; } = PaymentStatus.Pending;
     public string? GatewayReference { get; set; }
+    // One entry per visit to the payment gateway. TransactionId holds the current one.
+    public List<PaymentAttempt> PaymentAttempts { get; set; } = [];
     public DateTime? PaidAt { get; set; }
     public DateTime? PaymentVerifiedAt { get; set; }
     public string? Fbp { get; set; }
@@ -51,6 +57,15 @@ public class Order
     // Bundle lines. Component products are decremented from stock like standalone items, but they
     // are billed as a single unit at PackagePrice — recorded here so admins see the applied discount.
     public List<OrderPackage> Packages { get; set; } = [];
+}
+
+public class PaymentAttempt
+{
+    public string TranId { get; set; } = string.Empty;
+    public string Method { get; set; } = string.Empty;
+    public decimal Amount { get; set; } // what the gateway was asked to charge
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? PaidAt { get; set; }
 }
 
 public class OrderService
@@ -89,6 +104,12 @@ public enum OrderStatus
     InProgress,
     Done,
     Cancelled
+}
+
+public enum DeliveryArea
+{
+    InsideDhaka,
+    OutsideDhaka
 }
 
 public enum PaymentStatus

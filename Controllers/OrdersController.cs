@@ -7,6 +7,7 @@ using EdgeTech.API.Models.DTOs;
 using EdgeTech.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Options;
 using MongoDB.Driver;
 
 namespace EdgeTech.API.Controllers;
@@ -17,138 +18,66 @@ public class OrdersController : ControllerBase
 {
     private readonly MongoDbContext _db;
     private readonly IIdGeneratorService _ids;
-    private readonly IMetaConversionQueue _metaQueue;
+    private readonly OrderLinesService _lines;
     private readonly SslCommerzService _ssl;
+    private readonly DeliveryOptions _delivery;
 
-    public OrdersController(MongoDbContext db, IIdGeneratorService ids, IMetaConversionQueue metaQueue, SslCommerzService ssl)
+    public OrdersController(MongoDbContext db, IIdGeneratorService ids, OrderLinesService lines, SslCommerzService ssl, IOptions<DeliveryOptions> delivery)
     {
         _db = db;
         _ids = ids;
-        _metaQueue = metaQueue;
+        _lines = lines;
         _ssl = ssl;
+        _delivery = delivery.Value;
     }
 
     private string? UserId => User.FindFirstValue(ClaimTypes.NameIdentifier);
+
+    private static bool IsCod(string? method) => string.Equals(method, "cod", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Today's price and availability for a cart. The checkout shows these instead of the prices saved in the browser.</summary>
+    [HttpPost("quote")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Quote([FromBody] QuoteRequest req)
+    {
+        var lines = await _lines.BuildAsync(
+            (req.Items ?? []).Select(i => new LineRequest(i.ProductId, i.Quantity)),
+            (req.Packages ?? []).Select(p => new LineRequest(p.PackageId, p.Quantity)),
+            (req.Services ?? []).Select(s => new LineRequest(s.ServiceId, s.Quantity)));
+        return Ok(new
+        {
+            items = lines.Items.Select(i => new { i.ProductId, i.UnitPrice }),
+            packages = lines.Packages.Select(p => new { p.PackageId, p.PackagePrice }),
+            unavailable = lines.Unavailable
+        });
+    }
 
     [HttpPost]
     [AllowAnonymous]
     public async Task<IActionResult> PlaceOrder([FromBody] PlaceOrderRequest req)
     {
         var userId = UserId;
-
-        var packageRequests = (req.Packages ?? [])
-            .Where(p => p.Quantity > 0)
-            .ToList();
-        var serviceRequests = (req.Services ?? [])
-            .Where(s => s.Quantity > 0)
-            .ToList();
-
-        List<CartItem> cartItems;
-        if (req.Items != null && req.Items.Count > 0)
-        {
-            cartItems = req.Items
-                .Where(i => i.Quantity > 0)
-                .Select(i => new CartItem { ProductId = i.ProductId, Quantity = i.Quantity, UserId = userId ?? "guest" })
-                .ToList();
-        }
-        else if (userId != null && packageRequests.Count == 0 && serviceRequests.Count == 0)
-        {
-            // Only fall back to the persisted server cart when the client sent no explicit order lines.
-            cartItems = await _db.CartItems.Find(ci => ci.UserId == userId).ToListAsync();
-        }
-        else
-        {
-            cartItems = [];
-        }
-
-        if (!cartItems.Any() && packageRequests.Count == 0 && serviceRequests.Count == 0)
-            return BadRequest(new { message = "Cart is empty" });
-
-        if ((req.Services ?? []).Any(s => s.Quantity < 1 || s.Quantity > 10000))
+        var packageRequests = (req.Packages ?? []).Where(p => p.Quantity > 0).ToList();
+        var serviceRequests = req.Services ?? [];
+        if (serviceRequests.Any(s => s.Quantity < 1 || s.Quantity > 10000))
             return BadRequest(new { message = "Service quantity must be between 1 and 10,000." });
 
-        var serviceIds = serviceRequests.Select(s => s.ServiceId).Distinct().ToList();
-        var services = await _db.Services.Find(s => serviceIds.Contains(s.Id)).ToListAsync();
-        var serviceMap = services.ToDictionary(s => s.Id);
-        foreach (var serviceRequest in serviceRequests)
-        {
-            if (!serviceMap.TryGetValue(serviceRequest.ServiceId, out var service) || !service.IsActive)
-                return BadRequest(new { message = $"Service #{serviceRequest.ServiceId} is no longer available." });
-            if (service.Price < 0)
-                return BadRequest(new { message = $"Service {service.Name} has an invalid price." });
-        }
+        var itemRequests = (req.Items ?? []).Where(i => i.Quantity > 0).Select(i => new LineRequest(i.ProductId, i.Quantity)).ToList();
+        // Only fall back to the persisted server cart when the client sent no explicit order lines.
+        if (req.Items is not { Count: > 0 } && userId != null && packageRequests.Count == 0 && serviceRequests.Count == 0)
+            itemRequests = (await _db.CartItems.Find(ci => ci.UserId == userId).ToListAsync()).Select(ci => new LineRequest(ci.ProductId, ci.Quantity)).ToList();
 
-        // Resolve and validate the selected bundle packages.
-        var packageIds = packageRequests.Select(p => p.PackageId).Distinct().ToList();
-        var packages = await _db.Packages.Find(p => packageIds.Contains(p.Id)).ToListAsync();
-        var packageMap = packages.ToDictionary(p => p.Id);
+        if (itemRequests.Count == 0 && packageRequests.Count == 0 && serviceRequests.Count == 0)
+            return BadRequest(new { message = "Cart is empty" });
 
-        foreach (var pr in packageRequests)
-        {
-            if (!packageMap.TryGetValue(pr.PackageId, out var pkg) || !pkg.IsActive)
-                return BadRequest(new { message = $"Package #{pr.PackageId} is no longer available" });
-        }
-
-        // Aggregate the required quantity for every product across standalone items and package components,
-        // so stock is validated (and decremented) once per product even when it appears in several places.
-        var requiredQuantities = new Dictionary<int, int>();
-        foreach (var ci in cartItems)
-            requiredQuantities[ci.ProductId] = requiredQuantities.GetValueOrDefault(ci.ProductId) + ci.Quantity;
-        foreach (var pr in packageRequests)
-            foreach (var item in packageMap[pr.PackageId].Items)
-                requiredQuantities[item.ProductId] = requiredQuantities.GetValueOrDefault(item.ProductId) + item.Quantity * pr.Quantity;
-
-        var productIds = requiredQuantities.Keys.ToList();
-        var products = await _db.Products.Find(p => productIds.Contains(p.Id)).ToListAsync();
-        var productMap = products.ToDictionary(p => p.Id);
-
-        var outOfStock = requiredQuantities
-            .Where(kv => !productMap.ContainsKey(kv.Key)
-                         || !productMap[kv.Key].IsActive
-                         || productMap[kv.Key].Availability != ProductAvailability.InStock) // TBA, Call for price, Upcoming, Out of stock. The stock count never blocks an order.
-            .Select(kv => new
-            {
-                ProductId = kv.Key,
-                Name = productMap.ContainsKey(kv.Key) ? productMap[kv.Key].Name : "Unknown",
-                requested = kv.Value,
-                available = productMap.ContainsKey(kv.Key) ? productMap[kv.Key].Stock : 0,
-                isActive = productMap.ContainsKey(kv.Key) && productMap[kv.Key].IsActive
-            })
-            .ToList();
-
-        if (outOfStock.Any())
-            return BadRequest(new { message = "Some items are out of stock or not available to order online", items = outOfStock });
-
-        var orderId = await _ids.NextAsync("orders");
-
-        var orderNumber = $"ET-{orderId:D6}";
-        var standaloneTotal = cartItems.Sum(ci => (productMap[ci.ProductId].DiscountPrice ?? productMap[ci.ProductId].Price) * ci.Quantity);
-        var packagesTotal = packageRequests.Sum(pr => packageMap[pr.PackageId].PackagePrice * pr.Quantity);
-        var servicesTotal = serviceRequests.Sum(sr =>
-        {
-            var service = serviceMap[sr.ServiceId];
-            var quantity = service.IsPerUnit ? sr.Quantity : 1;
-            return service.Price * quantity;
-        });
-        var isCod = string.Equals(req.PaymentMethod, "cod", StringComparison.OrdinalIgnoreCase);
-        // 1% cash on delivery charge, rounded to whole taka like the checkout page (Math.round).
-        var codCharge = isCod ? CodChargeFor(standaloneTotal + packagesTotal + servicesTotal) : 0m;
-        var totalAmount = standaloneTotal + packagesTotal + servicesTotal + codCharge;
-        var payOnline = SslCommerzService.GatewayMethods.Contains(req.PaymentMethod ?? "");
-        if (payOnline && !_ssl.IsConfigured)
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Online payment is temporarily unavailable. Please choose Cash on Delivery." });
-        if (payOnline && (totalAmount < 10m || totalAmount > 500000m))
-            return BadRequest(new { message = "Online payment supports orders between 10 and 500,000 BDT. Please choose Cash on Delivery." });
-        var isEmi = req.IsEmi || (req.PaymentMethod != null && req.PaymentMethod.Equals("emi", StringComparison.OrdinalIgnoreCase));
-        var tenureMonths = req.EmiTenureMonths ?? (isEmi ? 12 : null);
-        var monthlyAmount = isEmi && tenureMonths.HasValue && tenureMonths.Value > 0
-            ? Math.Round(totalAmount / tenureMonths.Value, 2)
-            : (decimal?)null;
+        var lines = await _lines.BuildAsync(itemRequests,
+            packageRequests.Select(p => new LineRequest(p.PackageId, p.Quantity)),
+            serviceRequests.Select(s => new LineRequest(s.ServiceId, s.Quantity)));
+        if (lines.Unavailable.Count > 0)
+            return BadRequest(new { message = lines.UnavailableMessage, unavailable = lines.Unavailable });
 
         var order = new Order
         {
-            Id = orderId,
-            OrderNumber = orderNumber,
             UserId = userId,
             Status = OrderStatus.Placed,
             PaymentStatus = PaymentStatus.Pending,
@@ -158,8 +87,6 @@ public class OrdersController : ControllerBase
             IsGuestOrder = string.IsNullOrWhiteSpace(userId),
             ShippingAddress = JsonSerializer.Serialize(req.ShippingAddress),
             Notes = req.Notes,
-            AdminNotes = null,
-            PaymentMethod = req.PaymentMethod,
             Fbp = req.Fbp,
             Fbc = req.Fbc,
             GaClientId = req.GaClientId,
@@ -167,123 +94,201 @@ public class OrdersController : ControllerBase
             ClientIp = Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim()
                 ?? HttpContext.Connection.RemoteIpAddress?.ToString(),
             UserAgent = Request.Headers.UserAgent.ToString(),
-            IsEmi = isEmi,
-            EmiTenureMonths = tenureMonths,
-            EmiCompletedMonths = 0,
-            EmiMonthlyAmount = monthlyAmount,
-            EmiBank = req.EmiBank,
-            TotalAmount = totalAmount,
-            CodCharge = codCharge,
-            CreatedAt = DateTime.UtcNow,
-            UpdatedAt = DateTime.UtcNow,
-            Items = [],
-            Packages = [],
-            Services = []
+            // Services alone are not shipped. A request without an area comes from a page opened before areas
+            // existed: it showed no charge, so none is added and staff confirm it by phone.
+            DeliveryArea = lines.Items.Count > 0 || lines.Packages.Count > 0 ? req.DeliveryArea : null
         };
+        ApplyLinesAndTotals(order, lines, req.PaymentMethod, req.IsEmi, req.EmiTenureMonths, req.EmiBank);
 
-        foreach (var ci in cartItems)
-        {
-            var product = productMap[ci.ProductId];
-            order.Items.Add(new OrderItem
-            {
-                Id = await _ids.NextAsync("orderItems"),
-                OrderId = orderId,
-                ProductId = ci.ProductId,
-                Quantity = ci.Quantity,
-                UnitPrice = product.DiscountPrice ?? product.Price,
-                ProductSnapshot = JsonSerializer.Serialize(new { product.Name, product.SKU })
-            });
-        }
+        var problem = PaymentProblem(order, req.ExpectedTotal);
+        if (problem != null) return problem;
 
-        foreach (var pr in packageRequests)
-        {
-            var pkg = packageMap[pr.PackageId];
-            order.Packages.Add(new OrderPackage
-            {
-                PackageId = pkg.Id,
-                Name = pkg.Name,
-                RegularPrice = pkg.RegularPrice,
-                PackagePrice = pkg.PackagePrice,
-                Quantity = pr.Quantity,
-                Items = pkg.Items.Select(item => new OrderPackageItem
-                {
-                    ProductId = item.ProductId,
-                    ProductName = productMap.GetValueOrDefault(item.ProductId)?.Name ?? "Unknown Product",
-                    Quantity = item.Quantity,
-                    UnitPrice = productMap.TryGetValue(item.ProductId, out var p) ? (p.DiscountPrice ?? p.Price) : 0m
-                }).ToList()
-            });
-        }
-
-        foreach (var sr in serviceRequests)
-        {
-            var service = serviceMap[sr.ServiceId];
-            order.Services.Add(new OrderService
-            {
-                ServiceId = service.Id,
-                Name = service.Name,
-                ImageUrl = service.Images.FirstOrDefault(),
-                UnitPrice = service.Price,
-                Quantity = service.IsPerUnit ? sr.Quantity : 1,
-                IsPerUnit = service.IsPerUnit
-            });
-        }
-
-        // Decrement stock once per product using the aggregated totals.
-        foreach (var (productId, quantity) in requiredQuantities)
-        {
-            await _db.Products.UpdateOneAsync(p => p.Id == productId,
-                Builders<Product>.Update
-                    .Inc(p => p.Stock, -quantity)
-                    .Set(p => p.UpdatedAt, DateTime.UtcNow));
-        }
-
-        // Orders can exceed stock; keep the count at 0 rather than negative.
-        await _db.Products.UpdateManyAsync(
-            p => productIds.Contains(p.Id) && p.Stock < 0,
-            Builders<Product>.Update.Set(p => p.Stock, 0));
-
-        // Stock that just reached 0 with this order becomes Out of stock. A product the admin
-        // marked In stock while already at 0 keeps that status.
-        var soldOutIds = requiredQuantities
-            .Where(kv => productMap[kv.Key].Stock > 0 && productMap[kv.Key].Stock - kv.Value <= 0)
-            .Select(kv => kv.Key).ToList();
-        if (soldOutIds.Count > 0)
-            await _db.Products.UpdateManyAsync(
-                p => soldOutIds.Contains(p.Id),
-                Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.OutOfStock));
-
+        order.Id = await _ids.NextAsync("orders");
+        order.OrderNumber = $"ET-{order.Id:D6}";
         order.InvoiceToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        await NumberItemsAsync(order);
+        await _lines.TakeStockAsync(order);
         await _db.Orders.InsertOneAsync(order);
 
-        if (string.Equals(req.PaymentMethod, "cod", StringComparison.OrdinalIgnoreCase))
+        if (req.LeadId is { } leadId)
         {
-            order.PaymentStatus = PaymentStatus.Paid;
-            order.PaidAt ??= DateTime.UtcNow;
-            order.PaymentVerifiedAt ??= DateTime.UtcNow;
-            _metaQueue.Enqueue(async ct =>
-            {
-                using var scope = HttpContext.RequestServices.CreateScope();
-                var meta = scope.ServiceProvider.GetRequiredService<IMetaConversionsService>();
-                await meta.SendPurchaseAsync(order, ct);
-            });
+            var lead = leadId.ToString("N");
+            await _db.Leads.DeleteOneAsync(l => l.Id == lead); // the checkout was finished
         }
 
-        if (payOnline)
+        return await StartPaymentAsync(order);
+    }
+
+    /// <summary>What a buyer needs to pay again for an order whose online payment failed, at today's prices.</summary>
+    [HttpGet("{orderNumber}/retry")]
+    [AllowAnonymous]
+    public async Task<IActionResult> GetRetry(string orderNumber, [FromQuery] string? token)
+    {
+        var order = await FindForBuyerAsync(orderNumber, token);
+        if (order == null) return NotFound();
+        if (order.PaymentStatus == PaymentStatus.Paid) return Ok(new { state = "paid", order.OrderNumber });
+        if (!CanRetry(order)) return Ok(new { state = "closed", order.OrderNumber });
+
+        var lines = await CurrentLinesAsync(order);
+        var delivery = order.DeliveryArea is { } area ? _delivery.ChargeFor(area) : 0m;
+        return Ok(new
+        {
+            state = "open",
+            order.OrderNumber,
+            lines = lines.Items.Select(i => new { name = SslCommerzService.ProductName(i.ProductSnapshot), i.Quantity, total = i.UnitPrice * i.Quantity })
+                .Concat(lines.Packages.Select(p => new { name = (string?)p.Name, p.Quantity, total = p.PackagePrice * p.Quantity }))
+                .Concat(lines.Services.Select(s => new { name = (string?)s.Name, s.Quantity, total = s.UnitPrice * s.Quantity })),
+            lines.GoodsTotal,
+            deliveryCharge = delivery,
+            codCharge = CodChargeFor(lines.GoodsTotal),
+            order.PaymentMethod,
+            unavailable = lines.Unavailable.Select(u => u.Name).Distinct()
+        });
+    }
+
+    /// <summary>Reopens the same order to pay online again, or switches it to cash on delivery.</summary>
+    [HttpPost("{orderNumber}/retry")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Retry(string orderNumber, [FromBody] RetryPaymentRequest req)
+    {
+        var order = await FindForBuyerAsync(orderNumber, req.Token);
+        if (order == null) return NotFound(new { message = "Order not found" });
+        if (order.PaymentStatus == PaymentStatus.Paid)
+            return Conflict(new { code = "paid", message = "This order is already paid." });
+        if (!CanRetry(order))
+            return Conflict(new { code = "closed", message = "This order can no longer be paid. Please place a new order." });
+
+        var lines = await CurrentLinesAsync(order);
+        if (lines.Unavailable.Count > 0)
+            return BadRequest(new { message = lines.UnavailableMessage, unavailable = lines.Unavailable });
+
+        var (oldPayment, oldStatus, oldUpdated) = (order.PaymentStatus, order.Status, order.UpdatedAt);
+        var stockWasReturned = OrderLinesService.HasReturnedStock(order);
+        // Orders from before attempts were recorded: keep what the first attempt was asked to charge.
+        if (order.PaymentAttempts.Count == 0 && order.TransactionId != null)
+            order.PaymentAttempts.Add(new PaymentAttempt { TranId = order.TransactionId, Method = order.PaymentMethod ?? "", Amount = Math.Round(order.TotalAmount, 2), CreatedAt = order.CreatedAt });
+
+        ApplyLinesAndTotals(order, lines, req.PaymentMethod, false, req.EmiTenureMonths, req.EmiBank);
+        var problem = PaymentProblem(order, req.ExpectedTotal);
+        if (problem != null) return problem;
+
+        order.Status = OrderStatus.Placed;
+        order.PaymentStatus = PaymentStatus.Pending;
+        order.StockReturned = false;
+        if (IsCod(order.PaymentMethod)) order.TransactionId = null; // a late "failed" report must not cancel a cash order
+        order.UpdatedAt = DateTime.UtcNow;
+        await NumberItemsAsync(order);
+
+        var saved = await _db.Orders.ReplaceOneAsync(o => o.Id == order.Id
+            && o.PaymentStatus == oldPayment && o.Status == oldStatus && o.UpdatedAt == oldUpdated, order);
+        if (saved.MatchedCount == 0)
+            return Conflict(new { code = "changed", message = "This order was just updated. Please check it again." });
+
+        if (stockWasReturned) await _lines.TakeStockAsync(order);
+        return await StartPaymentAsync(order);
+    }
+
+    // The buyer proves the order is theirs with the token from PlaceOrder, or by being signed in.
+    private async Task<Order?> FindForBuyerAsync(string orderNumber, string? token)
+    {
+        var number = orderNumber.Trim().TrimStart('#');
+        var order = await _db.Orders.Find(o => o.OrderNumber == number).FirstOrDefaultAsync();
+        if (order == null) return null;
+        return TokenMatches(order, token) || (UserId != null && order.UserId == UserId) ? order : null;
+    }
+
+    private static bool TokenMatches(Order order, string? token) =>
+        order.InvoiceToken != null && !string.IsNullOrWhiteSpace(token)
+        && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(order.InvoiceToken), System.Text.Encoding.UTF8.GetBytes(token.Trim()));
+
+    // Online orders for 7 days: unpaid ones the gateway reported, and ones left open at the gateway.
+    // An order that staff cancelled is still Pending, so it stays closed.
+    private static bool CanRetry(Order order) =>
+        SslCommerzService.GatewayMethods.Contains(order.PaymentMethod ?? "")
+        && order.CreatedAt > DateTime.UtcNow.AddDays(-7)
+        && (order.Status == OrderStatus.Cancelled
+            ? order.PaymentStatus is PaymentStatus.Failed or PaymentStatus.Cancelled
+            : order.Status == OrderStatus.Placed && order.PaymentStatus == PaymentStatus.Pending);
+
+    // An order still waiting for payment holds its stock and keeps its prices. A cancelled one gave its stock back,
+    // so it is checked and priced again.
+    private async Task<OrderLines> CurrentLinesAsync(Order order)
+    {
+        if (order.Status == OrderStatus.Cancelled)
+            return await _lines.BuildAsync(
+                order.Items.Select(i => new LineRequest(i.ProductId, i.Quantity)),
+                order.Packages.Select(p => new LineRequest(p.PackageId, p.Quantity)),
+                order.Services.Select(s => new LineRequest(s.ServiceId, s.Quantity)));
+
+        var lines = new OrderLines();
+        lines.Items.AddRange(order.Items);
+        lines.Packages.AddRange(order.Packages);
+        lines.Services.AddRange(order.Services);
+        return lines;
+    }
+
+    private void ApplyLinesAndTotals(Order order, OrderLines lines, string? paymentMethod, bool isEmi, int? emiTenureMonths, string? emiBank)
+    {
+        order.Items = lines.Items;
+        order.Packages = lines.Packages;
+        order.Services = lines.Services;
+        order.PaymentMethod = paymentMethod;
+        // 1% cash on delivery charge, rounded to whole taka like the checkout page (Math.round).
+        order.CodCharge = IsCod(paymentMethod) ? CodChargeFor(lines.GoodsTotal) : 0m;
+        order.DeliveryCharge = order.DeliveryArea is { } area ? _delivery.ChargeFor(area) : 0m;
+        order.TotalAmount = lines.GoodsTotal + order.CodCharge + order.DeliveryCharge;
+        order.IsEmi = isEmi || string.Equals(paymentMethod, "emi", StringComparison.OrdinalIgnoreCase);
+        order.EmiTenureMonths = order.IsEmi ? emiTenureMonths ?? 12 : null;
+        order.EmiMonthlyAmount = order.EmiTenureMonths is > 0 ? Math.Round(order.TotalAmount / order.EmiTenureMonths.Value, 2) : null;
+        order.EmiBank = order.IsEmi ? emiBank : null;
+    }
+
+    private IActionResult? PaymentProblem(Order order, decimal? expectedTotal)
+    {
+        var payOnline = SslCommerzService.GatewayMethods.Contains(order.PaymentMethod ?? "");
+        if (!payOnline && !IsCod(order.PaymentMethod))
+            return BadRequest(new { message = "Please choose a payment method." });
+        if (expectedTotal is { } expected && Math.Abs(expected - order.TotalAmount) >= 1m)
+            return Conflict(new { code = "price_changed", message = $"A price has changed. The total is now {order.TotalAmount:N0} BDT. Please check it and order again.", total = order.TotalAmount });
+        if (payOnline && !_ssl.IsConfigured)
+            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = "Online payment is temporarily unavailable. Please choose Cash on Delivery." });
+        if (payOnline && (order.TotalAmount < 10m || order.TotalAmount > 500000m))
+            return BadRequest(new { message = "Online payment supports orders between 10 and 500,000 BDT. Please choose Cash on Delivery." });
+        return null;
+    }
+
+    private async Task NumberItemsAsync(Order order)
+    {
+        foreach (var item in order.Items)
+        {
+            item.Id = await _ids.NextAsync("orderItems");
+            item.OrderId = order.Id;
+        }
+    }
+
+    private async Task<IActionResult> StartPaymentAsync(Order order)
+    {
+        if (!IsCod(order.PaymentMethod))
         {
             // Step 1 of SSLCommerz: create the session; the cart is cleared only once payment is validated.
             var (gatewayUrl, error) = await _ssl.CreateSessionAsync(order);
             if (gatewayUrl == null)
             {
-                await _ssl.MarkUnpaidAsync(order.OrderNumber, PaymentStatus.Failed); // releases the stock again
-                return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Could not start online payment: {error}" });
+                await _ssl.MarkUnpaidAsync(order.TransactionId, PaymentStatus.Failed); // releases the stock again
+                // The order is saved, so the page can offer to pay again or switch to cash.
+                return StatusCode(StatusCodes.Status502BadGateway, new
+                {
+                    message = $"Could not start online payment: {error}",
+                    orderNumber = order.OrderNumber,
+                    invoiceToken = order.InvoiceToken
+                });
             }
             return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken, gatewayUrl });
         }
 
-        if (userId != null && (cartItems.Count > 0 || packageRequests.Count > 0))
-            await _db.CartItems.DeleteManyAsync(ci => ci.UserId == userId);
-
+        _ssl.QueuePurchase(order);
+        if (order.UserId != null && (order.Items.Count > 0 || order.Packages.Count > 0))
+            await _db.CartItems.DeleteManyAsync(ci => ci.UserId == order.UserId);
         return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken });
     }
 
@@ -320,12 +325,7 @@ public class OrdersController : ControllerBase
 
         await _db.Orders.ReplaceOneAsync(o => o.Id == id, order);
 
-        _metaQueue.Enqueue(async ct =>
-        {
-            using var scope = HttpContext.RequestServices.CreateScope();
-            var meta = scope.ServiceProvider.GetRequiredService<IMetaConversionsService>();
-            await meta.SendPurchaseAsync(order, ct);
-        });
+        _ssl.QueuePurchase(order);
 
         return Ok(new { status = "verified", orderId = order.Id, orderNumber = order.OrderNumber });
     }
@@ -340,7 +340,7 @@ public class OrdersController : ControllerBase
             .SortByDescending(o => o.CreatedAt)
             .ToListAsync();
 
-        return Ok(await MapOrdersToDtos(orders));
+        return Ok((await MapOrdersToDtos(orders)).Select(dto => dto with { AdminNotes = null })); // staff only
     }
 
     // Invoice for the order just placed: works for guests, gated by the token returned from PlaceOrder.
@@ -351,9 +351,7 @@ public class OrdersController : ControllerBase
         if (string.IsNullOrWhiteSpace(orderNumber) || string.IsNullOrWhiteSpace(token)) return NotFound();
         var number = orderNumber.Trim().TrimStart('#');
         var order = await _db.Orders.Find(o => o.OrderNumber == number).FirstOrDefaultAsync();
-        if (order?.InvoiceToken == null
-            || !CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(order.InvoiceToken), System.Text.Encoding.UTF8.GetBytes(token.Trim())))
-            return NotFound();
+        if (order == null || !TokenMatches(order, token)) return NotFound();
 
         var dto = (await MapOrdersToDtos([order])).First();
         return Ok(dto with { AdminNotes = null });
@@ -372,7 +370,7 @@ public class OrdersController : ControllerBase
         if (!isAdmin && order.UserId != userId) return NotFound();
 
         var dtos = await MapOrdersToDtos([order]);
-        return Ok(dtos.First());
+        return Ok(isAdmin ? dtos.First() : dtos.First() with { AdminNotes = null });
     }
 
     [HttpGet("all")]
@@ -415,16 +413,7 @@ public class OrdersController : ControllerBase
     [Authorize(Roles = "Admin")]
     public async Task<IActionResult> UpdateStatus(int id, [FromBody] UpdateOrderStatusRequest req)
     {
-        var update = Builders<Order>.Update
-            .Set(o => o.Status, req.Status)
-            .Set(o => o.UpdatedAt, DateTime.UtcNow);
-        var filter = Builders<Order>.Filter.Eq(o => o.Id, id);
-
-        var result = await _db.Orders.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<Order, Order>
-        {
-            ReturnDocument = ReturnDocument.After
-        });
-
+        var result = await SaveWithStatusAsync(id, req.Status, Builders<Order>.Update.Set(o => o.UpdatedAt, DateTime.UtcNow));
         if (result == null) return NotFound();
         return Ok(new { status = result.Status.ToString() });
     }
@@ -435,7 +424,6 @@ public class OrdersController : ControllerBase
     {
         var adminNotes = req.AdminNotes ?? req.Notes;
         var update = Builders<Order>.Update
-            .Set(o => o.Status, req.Status)
             .Set(o => o.AdminNotes, adminNotes)
             .Set(o => o.UpdatedAt, DateTime.UtcNow);
 
@@ -454,13 +442,7 @@ public class OrdersController : ControllerBase
             update = update.Set(o => o.EmiTenureMonths, req.EmiTenureMonths.Value);
         }
 
-        var filter = Builders<Order>.Filter.Eq(o => o.Id, id);
-
-        var result = await _db.Orders.FindOneAndUpdateAsync(filter, update, new FindOneAndUpdateOptions<Order, Order>
-        {
-            ReturnDocument = ReturnDocument.After
-        });
-
+        var result = await SaveWithStatusAsync(id, req.Status, update);
         if (result == null) return NotFound();
         return Ok(new {
             status = result.Status.ToString(),
@@ -471,6 +453,42 @@ public class OrdersController : ControllerBase
             emiTenureMonths = result.EmiTenureMonths,
             emiMonthlyAmount = result.EmiMonthlyAmount
         });
+    }
+
+    /// <summary>
+    /// Saves an admin's change. Cancelling puts the products back in stock, and reopening takes them out again.
+    /// The old status is part of the filter, so two clicks on Save cannot move the stock twice.
+    /// </summary>
+    private async Task<Order?> SaveWithStatusAsync(int id, OrderStatus status, UpdateDefinition<Order> update)
+    {
+        for (var tries = 0; tries < 5; tries++)
+        {
+            var before = await _db.Orders.Find(o => o.Id == id).FirstOrDefaultAsync();
+            if (before == null) return null;
+
+            var returned = OrderLinesService.HasReturnedStock(before);
+            var cancels = status == OrderStatus.Cancelled && before.Status != OrderStatus.Cancelled && !returned;
+            var reopens = status != OrderStatus.Cancelled && before.Status == OrderStatus.Cancelled && returned;
+            var change = update.Set(o => o.Status, status);
+            if (cancels) change = change.Set(o => o.StockReturned, true);
+            if (reopens)
+            {
+                change = change.Set(o => o.StockReturned, false);
+                // Otherwise the order would still count as unpaid and its stock as returned.
+                if (before.PaymentStatus is PaymentStatus.Failed or PaymentStatus.Cancelled)
+                    change = change.Set(o => o.PaymentStatus, PaymentStatus.Pending);
+            }
+
+            var after = await _db.Orders.FindOneAndUpdateAsync<Order>(
+                o => o.Id == id && o.Status == before.Status && o.PaymentStatus == before.PaymentStatus, change,
+                new FindOneAndUpdateOptions<Order, Order> { ReturnDocument = ReturnDocument.After });
+            if (after == null) continue; // changed meanwhile: look again
+
+            if (cancels) await _lines.ReturnStockAsync(after);
+            if (reopens) await _lines.TakeStockAsync(after);
+            return after;
+        }
+        return null;
     }
 
     private async Task<List<OrderDto>> MapOrdersToDtos(IEnumerable<Order> orders)
@@ -550,7 +568,9 @@ public class OrdersController : ControllerBase
                     service.IsPerUnit
                 )).ToList(),
                 o.CodCharge,
-                o.PaymentStatus
+                o.PaymentStatus,
+                o.DeliveryArea,
+                o.DeliveryCharge
             );
         }).ToList();
     }

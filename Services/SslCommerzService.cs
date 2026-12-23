@@ -31,16 +31,18 @@ public class SslCommerzService
     private readonly HttpClient _http;
     private readonly SslCommerzOptions _opt;
     private readonly MongoDbContext _db;
+    private readonly OrderLinesService _lines;
     private readonly IMetaConversionQueue _metaQueue;
     private readonly IServiceScopeFactory _scopes;
     private readonly ILogger<SslCommerzService> _log;
 
     public SslCommerzService(HttpClient http, Microsoft.Extensions.Options.IOptions<SslCommerzOptions> opt, MongoDbContext db,
-        IMetaConversionQueue metaQueue, IServiceScopeFactory scopes, ILogger<SslCommerzService> log)
+        OrderLinesService lines, IMetaConversionQueue metaQueue, IServiceScopeFactory scopes, ILogger<SslCommerzService> log)
     {
         _http = http;
         _opt = opt.Value;
         _db = db;
+        _lines = lines;
         _metaQueue = metaQueue;
         _scopes = scopes;
         _log = log;
@@ -54,6 +56,21 @@ public class SslCommerzService
     {
         if (!IsConfigured)
             return (null, "Online payment is not configured.");
+
+        // Every visit to the gateway gets its own transaction id: ET-000123, then ET-000123-2, and so on.
+        // Orders from before attempts were recorded already used the first one.
+        var number = Math.Max(order.PaymentAttempts.Count, order.TransactionId == null ? 0 : 1) + 1;
+        var attempt = new PaymentAttempt
+        {
+            TranId = number == 1 ? order.OrderNumber! : $"{order.OrderNumber}-{number}",
+            Method = order.PaymentMethod ?? "",
+            Amount = Math.Round(order.TotalAmount, 2)
+        };
+        order.PaymentAttempts.Add(attempt);
+        order.TransactionId = attempt.TranId;
+        await _db.Orders.UpdateOneAsync(o => o.Id == order.Id, Builders<Order>.Update
+            .Push(o => o.PaymentAttempts, attempt)
+            .Set(o => o.TransactionId, attempt.TranId), cancellationToken: ct);
 
         ShippingAddressDto? addr = null;
         try { addr = JsonSerializer.Deserialize<ShippingAddressDto>(order.ShippingAddress); } catch { }
@@ -71,7 +88,7 @@ public class SslCommerzService
             ["store_passwd"] = _opt.StorePassword,
             ["total_amount"] = Money(order.TotalAmount),
             ["currency"] = "BDT",
-            ["tran_id"] = order.OrderNumber!,
+            ["tran_id"] = attempt.TranId,
             ["success_url"] = cb + "/success",
             ["fail_url"] = cb + "/fail",
             ["cancel_url"] = cb + "/cancel",
@@ -114,7 +131,6 @@ public class SslCommerzService
             if (string.Equals(status, "SUCCESS", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(url))
             {
                 await _db.Orders.UpdateOneAsync(o => o.Id == order.Id, Builders<Order>.Update
-                    .Set(o => o.TransactionId, order.OrderNumber)
                     .Set(o => o.GatewayReference, Str(root, "sessionkey"))
                     .Set(o => o.UpdatedAt, DateTime.UtcNow), cancellationToken: ct);
                 return (url, null);
@@ -159,96 +175,166 @@ public class SslCommerzService
             return null;
         }
 
-        var order = await _db.Orders.Find(o => o.OrderNumber == tranId).FirstOrDefaultAsync(ct);
-        if (order == null)
-        {
-            _log.LogWarning("SSLCommerz validated unknown tran_id {TranId}", tranId);
-            return null;
-        }
-
-        // Security check points from the docs: amount and currency must match what we charged.
         var currency = Str(v, "currency_type") ?? Str(v, "currency");
         var amountText = Str(v, "currency_amount") ?? Str(v, "amount");
         if (!string.Equals(currency, "BDT", StringComparison.OrdinalIgnoreCase)
-            || !decimal.TryParse(amountText, NumberStyles.Number, CultureInfo.InvariantCulture, out var paid)
-            || paid != Math.Round(order.TotalAmount, 2))
+            || !decimal.TryParse(amountText, NumberStyles.Number, CultureInfo.InvariantCulture, out var paid))
         {
-            _log.LogWarning("SSLCommerz amount/currency mismatch on {TranId}: {Amount} {Currency}, expected {Expected} BDT",
-                tranId, amountText, currency, order.TotalAmount);
+            _log.LogWarning("SSLCommerz sent an unexpected amount on {TranId}: {Amount} {Currency}", tranId, amountText, currency);
             return null;
         }
 
-        var risky = Str(v, "risk_level") == "1";
-        var now = DateTime.UtcNow;
-        var update = Builders<Order>.Update
-            .Set(o => o.PaymentStatus, PaymentStatus.Paid)
-            .Set(o => o.TransactionId, tranId)
-            .Set(o => o.GatewayReference, Str(v, "bank_tran_id") ?? valId)
-            .Set(o => o.PaidAt, now)
-            .Set(o => o.PaymentVerifiedAt, now)
-            .Set(o => o.UpdatedAt, now);
-        if (risky)
-            // risk_level = 1: payment is in, but the order stays Placed until an admin verifies the customer.
-            update = update.Set(o => o.AdminNotes,
-                $"{order.AdminNotes}\n[SSLCommerz] HIGH RISK payment ({Str(v, "risk_title")}). Hold and verify the customer before processing.".Trim());
-        else
-            update = update.Set(o => o.Status, OrderStatus.Verified);
-
-        // Only a still-pending order is updated, so IPN + success redirect never double-apply.
-        var updated = await _db.Orders.FindOneAndUpdateAsync<Order>(
-            o => o.Id == order.Id && o.PaymentStatus == PaymentStatus.Pending, update,
-            new FindOneAndUpdateOptions<Order, Order> { ReturnDocument = ReturnDocument.After }, cancellationToken: ct);
-
-        if (updated == null) // already processed by the other callback (or cancelled meanwhile): return current state
-            return await _db.Orders.Find(o => o.Id == order.Id).FirstOrDefaultAsync(ct);
-
-        if (updated.UserId != null)
-            await _db.CartItems.DeleteManyAsync(ci => ci.UserId == updated.UserId, ct);
-
-        _metaQueue.Enqueue(async token =>
+        // The IPN and the buyer's browser report the same payment at about the same time. Each try reads the order,
+        // works out the change and saves it only if nobody else changed the order meanwhile.
+        for (var tries = 0; tries < 5; tries++)
         {
-            using var scope = _scopes.CreateScope();
-            var meta = scope.ServiceProvider.GetRequiredService<IMetaConversionsService>();
-            await meta.SendPurchaseAsync(updated, token);
-        });
+            var (order, saved) = await TryApplyPaymentAsync(tranId, paid, Str(v, "bank_tran_id") ?? valId,
+                Str(v, "risk_level") == "1" ? Str(v, "risk_title") ?? "no reason given" : null, ct);
+            if (saved) return order;
+        }
 
-        return updated;
+        _log.LogError("Payment {TranId} is valid but could not be saved on its order", tranId);
+        return null;
     }
 
-    /// <summary>Marks a pending gateway order failed/cancelled and puts its stock back. Runs once per order.</summary>
+    private async Task<(Order? Order, bool Saved)> TryApplyPaymentAsync(string tranId, decimal paid, string reference, string? risk, CancellationToken ct)
+    {
+        var orderNumber = OrderNumberOf(tranId);
+        var order = await _db.Orders.Find(o => o.OrderNumber == orderNumber).FirstOrDefaultAsync(ct);
+        if (order == null)
+        {
+            _log.LogWarning("SSLCommerz validated unknown tran_id {TranId}", tranId);
+            return (null, true);
+        }
+
+        var attempt = order.PaymentAttempts.FirstOrDefault(a => a.TranId == tranId);
+        if (attempt?.PaidAt != null || (order.PaymentStatus == PaymentStatus.Paid && order.TransactionId == tranId))
+            return (order, true); // the other callback was first
+
+        // Security check point from the docs: the amount must be what we asked the gateway to charge.
+        if (paid != (attempt?.Amount ?? Math.Round(order.TotalAmount, 2)))
+        {
+            _log.LogWarning("SSLCommerz amount mismatch on {TranId}: {Amount} BDT", tranId, paid);
+            return (null, true);
+        }
+
+        var now = DateTime.UtcNow;
+        var (oldPayment, oldStatus, oldUpdated) = (order.PaymentStatus, order.Status, order.UpdatedAt);
+        var alerts = new List<string>();
+        if (attempt == null)
+        {
+            attempt = new PaymentAttempt { TranId = tranId, Method = order.PaymentMethod ?? "", Amount = paid };
+            order.PaymentAttempts.Add(attempt);
+        }
+        attempt.PaidAt = now;
+        order.UpdatedAt = now;
+
+        var isExtraPayment = oldPayment is PaymentStatus.Paid or PaymentStatus.Refunded;
+        var stockWasReturned = OrderLinesService.HasReturnedStock(order);
+        var staffCancelled = oldStatus == OrderStatus.Cancelled && oldPayment == PaymentStatus.Pending;
+        if (isExtraPayment)
+        {
+            alerts.Add($"EXTRA PAYMENT of {paid:N0} BDT received ({tranId}) on an order that was already {oldPayment}. Refund it.");
+        }
+        else
+        {
+            var needsCheck = false;
+            if (staffCancelled)
+            {
+                needsCheck = true;
+                alerts.Add("PAID AFTER STAFF CANCELLED IT. Send the order or refund the buyer.");
+            }
+            if (stockWasReturned)
+            {
+                if (!staffCancelled) alerts.Add("Payment arrived after this order was marked unpaid, so the order was reopened.");
+                var unavailable = await _lines.UnavailableProductsAsync(order);
+                if (unavailable.Count > 0)
+                {
+                    needsCheck = true;
+                    alerts.Add($"CHECK STOCK before confirming: {string.Join(", ", unavailable)}.");
+                }
+            }
+
+            if (string.Equals(order.PaymentMethod, "cod", StringComparison.OrdinalIgnoreCase))
+            {
+                order.TotalAmount -= order.CodCharge;
+                order.CodCharge = 0;
+                order.PaymentMethod = attempt.Method;
+                alerts.Add("PAID ONLINE after the buyer switched to cash on delivery. Do not collect cash.");
+            }
+
+            if (paid != Math.Round(order.TotalAmount, 2))
+            {
+                needsCheck = true;
+                alerts.Add($"AMOUNT DIFFERS: paid {paid:N0} BDT, order total {order.TotalAmount:N0} BDT.");
+            }
+
+            // risk_level = 1: payment is in, but the order stays Placed until an admin verifies the customer.
+            if (risk != null)
+            {
+                needsCheck = true;
+                alerts.Add($"HIGH RISK payment ({risk}). Hold and verify the customer before processing.");
+            }
+
+            order.StockReturned = false;
+            order.PaymentStatus = PaymentStatus.Paid;
+            order.TransactionId = tranId;
+            order.GatewayReference = reference;
+            order.PaidAt = now;
+            order.PaymentVerifiedAt = now;
+            if (order.Status is OrderStatus.Placed or OrderStatus.Cancelled)
+                order.Status = needsCheck ? OrderStatus.Placed : OrderStatus.Verified;
+        }
+
+        if (alerts.Count > 0)
+            order.AdminNotes = $"{order.AdminNotes}\n{string.Join("\n", alerts.Select(a => $"[Payment] {a}"))}".Trim();
+
+        var result = await _db.Orders.ReplaceOneAsync(o => o.Id == order.Id
+            && o.PaymentStatus == oldPayment && o.Status == oldStatus && o.UpdatedAt == oldUpdated, order, cancellationToken: ct);
+        if (result.MatchedCount == 0) return (null, false);
+        if (isExtraPayment) return (order, true);
+
+        if (stockWasReturned) await _lines.TakeStockAsync(order);
+        if (order.UserId != null)
+            await _db.CartItems.DeleteManyAsync(ci => ci.UserId == order.UserId, ct);
+        QueuePurchase(order);
+        return (order, true);
+    }
+
+    /// <summary>Reports the sale to Meta in the background.</summary>
+    public void QueuePurchase(Order order) => _metaQueue.Enqueue(async token =>
+    {
+        using var scope = _scopes.CreateScope();
+        var meta = scope.ServiceProvider.GetRequiredService<IMetaConversionsService>();
+        await meta.SendPurchaseAsync(order, token);
+    });
+
+    /// <summary>Marks a pending gateway order failed/cancelled and puts its stock back. Runs once per order.
+    /// A report about an older attempt is ignored: the buyer may be paying again, or may have chosen cash.</summary>
     public async Task<Order?> MarkUnpaidAsync(string? tranId, PaymentStatus status, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(tranId)) return null;
 
+        var orderNumber = OrderNumberOf(tranId);
         var order = await _db.Orders.FindOneAndUpdateAsync<Order>(
-            o => o.OrderNumber == tranId && o.PaymentStatus == PaymentStatus.Pending,
+            o => o.OrderNumber == orderNumber && o.TransactionId == tranId
+                && o.PaymentStatus == PaymentStatus.Pending && o.StockReturned != true,
             Builders<Order>.Update
                 .Set(o => o.PaymentStatus, status)
                 .Set(o => o.Status, OrderStatus.Cancelled)
+                .Set(o => o.StockReturned, true)
                 .Set(o => o.UpdatedAt, DateTime.UtcNow),
             new FindOneAndUpdateOptions<Order, Order> { ReturnDocument = ReturnDocument.After }, cancellationToken: ct);
 
-        if (order == null) return null;
-
-        var quantities = new Dictionary<int, int>();
-        foreach (var i in order.Items)
-            quantities[i.ProductId] = quantities.GetValueOrDefault(i.ProductId) + i.Quantity;
-        foreach (var p in order.Packages)
-            foreach (var i in p.Items)
-                quantities[i.ProductId] = quantities.GetValueOrDefault(i.ProductId) + i.Quantity * p.Quantity;
-
-        foreach (var (productId, qty) in quantities)
-            await _db.Products.UpdateOneAsync(p => p.Id == productId,
-                Builders<Product>.Update.Inc(p => p.Stock, qty).Set(p => p.UpdatedAt, DateTime.UtcNow), cancellationToken: ct);
-
-        // Undo the automatic Out of stock that this order's stock decrement may have set.
-        // ponytail: also flips an admin's manual Out of stock back if stock returns; rare, admin can re-set it.
-        var restoredIds = quantities.Keys.ToList();
-        await _db.Products.UpdateManyAsync(
-            p => restoredIds.Contains(p.Id) && p.Stock > 0 && p.Availability == ProductAvailability.OutOfStock,
-            Builders<Product>.Update.Set(p => p.Availability, ProductAvailability.InStock), cancellationToken: ct);
-
+        if (order != null) await _lines.ReturnStockAsync(order, ct);
         return order;
+    }
+
+    /// <summary>"ET-000123-2" is the second payment attempt of order "ET-000123".</summary>
+    public static string OrderNumberOf(string tranId)
+    {
+        var parts = tranId.Trim().TrimStart('#').Split('-');
+        return parts.Length > 2 ? $"{parts[0]}-{parts[1]}" : string.Join('-', parts);
     }
 
     /// <summary>Checks verify_sign on a callback/IPN post: md5 of the verify_key fields plus md5(store_passwd), sorted by key.</summary>
@@ -284,7 +370,7 @@ public class SslCommerzService
             ? (p.ValueKind is JsonValueKind.Null ? null : p.ToString() is { Length: > 0 } s ? s : null)
             : null;
 
-    private static string? ProductName(string? snapshot)
+    public static string? ProductName(string? snapshot)
     {
         try { return snapshot == null ? null : JsonDocument.Parse(snapshot).RootElement.GetProperty("Name").GetString(); }
         catch { return null; }

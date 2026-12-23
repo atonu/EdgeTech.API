@@ -177,7 +177,8 @@ internal static class PackageMapper
                     product?.Images.FirstOrDefault(img => img.IsPrimary)?.ImageUrl ?? product?.Images.FirstOrDefault()?.ImageUrl,
                     product?.DiscountPrice ?? product?.Price ?? 0,
                     i.Quantity,
-                    product?.Stock ?? 0
+                    product?.Stock ?? 0,
+                    product is { IsActive: true } ? product.Availability : ProductAvailability.OutOfStock
                 );
             }).ToList(),
             pkg.UpdatedAt

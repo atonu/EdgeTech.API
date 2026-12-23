@@ -42,13 +42,19 @@ public record CreateProductRequest(
 );
 public record UpdateProductRequest(
     string Name, string? Description, string? ShortDescription,
-    decimal Price, decimal? DiscountPrice, string? SKU, int Stock,
+    decimal Price, decimal? DiscountPrice, string? SKU, int? Stock, // null leaves the count alone
     int CategoryId, int BrandId, bool IsFeatured, bool IsActive,
     List<CreateSpecRequest>? Specifications,
     ProductAvailability Availability = ProductAvailability.InStock
 );
 public record CreateSpecRequest(string Key, string Value, int DisplayOrder);
 public record ToggleFeaturedRequest(bool IsFeatured);
+public record FacetDto(string Value, string Label, int Count);
+public record ProductFacetsDto(List<FacetDto> Brands, List<FacetDto> Resolutions, List<FacetDto> Placements, decimal MinPrice, decimal MaxPrice);
+public record StockItemDto(
+    int Id, string Name, string Slug, string? Sku, string? ImageUrl, string CategoryName, string BrandName,
+    int Stock, int LowStockLevel, ProductAvailability Availability, bool IsActive);
+public record UpdateStockRequest(int? Stock = null, int? LowStockLevel = null, ProductAvailability? Availability = null);
 
 // Category DTOs
 public record CategoryDto(int Id, string Name, string Slug, string? Description, string? ImageUrl, int DisplayOrder, bool IsActive, int? ParentCategoryId, List<CategoryDto>? SubCategories, int? ProductCount = null);
@@ -84,9 +90,17 @@ public record PlaceOrderRequest(
     string? Fbc = null,
     string? GaClientId = null,
     string? Gclid = null,
-    List<PlaceOrderServiceRequest>? Services = null
+    List<PlaceOrderServiceRequest>? Services = null,
+    DeliveryArea? DeliveryArea = null,
+    decimal? ExpectedTotal = null, // the total the buyer saw; a different real total is refused, not charged
+    Guid? LeadId = null
 );
 public record PlaceOrderServiceRequest(int ServiceId, int Quantity);
+public record QuoteRequest(List<PlaceOrderItemRequest>? Items, List<PlaceOrderPackageRequest>? Packages, List<PlaceOrderServiceRequest>? Services);
+public record RetryPaymentRequest(string PaymentMethod, string? Token, decimal ExpectedTotal, int? EmiTenureMonths = null, string? EmiBank = null);
+public record SaveLeadRequest(
+    string? Phone, string? Name, string? Address, string? District, DeliveryArea? DeliveryArea,
+    List<PlaceOrderItemRequest>? Items, List<PlaceOrderPackageRequest>? Packages, List<PlaceOrderServiceRequest>? Services);
 public record VerifyPaymentRequest(
     string PaymentMethod,
     string? TransactionId,
@@ -116,7 +130,9 @@ public record OrderDto(
     List<OrderPackageDto>? Packages = null,
     List<OrderServiceDto>? Services = null,
     decimal CodCharge = 0,
-    PaymentStatus PaymentStatus = PaymentStatus.Pending
+    PaymentStatus PaymentStatus = PaymentStatus.Pending,
+    DeliveryArea? DeliveryArea = null,
+    decimal DeliveryCharge = 0
 );
 public record OrderItemDto(int Id, int ProductId, string ProductName, string? ImageUrl, decimal UnitPrice, int Quantity);
 public record UpdateOrderStatusRequest(OrderStatus Status);
@@ -140,7 +156,7 @@ public record SavePackageRequest(string Name, List<SaveComponentRequest> Compone
 public record SaveComponentRequest(string SlotKey, int ProductId, int Quantity);
 
 // Admin Package (bundle) DTOs
-public record PackageItemDto(string SlotKey, int ProductId, string ProductName, string? ImageUrl, decimal UnitPrice, int Quantity, int Stock);
+public record PackageItemDto(string SlotKey, int ProductId, string ProductName, string? ImageUrl, decimal UnitPrice, int Quantity, int Stock, ProductAvailability Availability = ProductAvailability.InStock);
 public record PackageDto(
     int Id, string Name, string? Description, string? ImageUrl, bool IsActive, bool IsFeatured,
     decimal RegularPrice, decimal PackagePrice,

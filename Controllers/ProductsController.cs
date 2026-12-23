@@ -32,6 +32,8 @@ public class ProductsController : ControllerBase
         [FromQuery] bool? onSale,
         [FromQuery] decimal? minPrice,
         [FromQuery] decimal? maxPrice,
+        [FromQuery] string? resolution,
+        [FromQuery] string? placement,
         [FromQuery] string? sort = "newest",
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 12)
@@ -39,48 +41,11 @@ public class ProductsController : ControllerBase
         page = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 100);
 
-        var categories = await _db.Categories.Find(_ => true).ToListAsync();
-        var brands = await _db.Brands.Find(_ => true).ToListAsync();
-
-        HashSet<int>? categoryIds = string.IsNullOrEmpty(category)
-            ? null
-            : GetCategoryAndDescendantIds(category, categories);
-        HashSet<int>? subcategoryIds = string.IsNullOrEmpty(subcategory)
-            ? null
-            : GetCategoryAndDescendantIds(subcategory, categories);
+        var (query, categoryById, brandById, searchTerms) = await ListAsync(search, category, subcategory);
 
         var brandIds = string.IsNullOrEmpty(brand)
             ? null
-            : brands.Where(b => b.Slug == brand).Select(b => b.Id).ToHashSet();
-
-        var items = await _db.Products.Find(p => p.IsActive).ToListAsync();
-
-        IEnumerable<Product> query = items;
-
-        // Every word must match somewhere, so "dahua camera" finds Dahua products in a camera category.
-        string[] searchTerms = [];
-        var categoryById = categories.ToDictionary(c => c.Id);
-        var brandById = brands.ToDictionary(b => b.Id);
-        string KeyFields(Product p) =>
-            $"{p.Name} {brandById.GetValueOrDefault(p.BrandId)?.Name} {categoryById.GetValueOrDefault(p.CategoryId)?.Name} {p.SKU}";
-        string SecondaryFields(Product p)
-        {
-            var parentId = categoryById.GetValueOrDefault(p.CategoryId)?.ParentCategoryId;
-            var parentName = parentId.HasValue ? categoryById.GetValueOrDefault(parentId.Value)?.Name : null;
-            return $"{parentName} {p.ShortDescription} {p.Description}";
-        }
-
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            searchTerms = SearchTerms(search);
-            query = query.Where(p => MatchesAll(searchTerms, KeyFields(p) + " " + SecondaryFields(p)));
-        }
-
-        if (categoryIds != null)
-            query = query.Where(p => categoryIds.Contains(p.CategoryId));
-
-        if (subcategoryIds != null)
-            query = query.Where(p => subcategoryIds.Contains(p.CategoryId));
+            : brandById.Values.Where(b => b.Slug == brand).Select(b => b.Id).ToHashSet();
 
         if (brandIds != null && brandIds.Count > 0)
             query = query.Where(p => brandIds.Contains(p.BrandId));
@@ -97,6 +62,12 @@ public class ProductsController : ControllerBase
         if (maxPrice.HasValue)
             query = query.Where(p => (p.DiscountPrice ?? p.Price) <= maxPrice.Value);
 
+        if (!string.IsNullOrEmpty(resolution))
+            query = query.Where(p => string.Equals(CameraTraits.Resolution(p, categoryById.GetValueOrDefault(p.CategoryId)), resolution, StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrEmpty(placement))
+            query = query.Where(p => string.Equals(CameraTraits.Placement(p, categoryById.GetValueOrDefault(p.CategoryId)), placement, StringComparison.OrdinalIgnoreCase));
+
         query = sort switch
         {
             "price-asc" => query.OrderBy(p => p.DiscountPrice ?? p.Price),
@@ -104,7 +75,7 @@ public class ProductsController : ControllerBase
             "name" or "name-asc" => query.OrderBy(p => p.Name),
             "popular" => query.OrderByDescending(p => p.Reviews.Count).ThenByDescending(p => p.CreatedAt),
             // Name, brand, category and SKU matches come before products that only mention the words in their description.
-            _ when searchTerms.Length > 0 => query.OrderByDescending(p => MatchesAll(searchTerms, KeyFields(p))).ThenByDescending(p => p.CreatedAt),
+            _ when searchTerms.Length > 0 => query.OrderByDescending(p => MatchesAll(searchTerms, KeyFields(p, categoryById, brandById))).ThenByDescending(p => p.CreatedAt),
             _ => query.OrderByDescending(p => p.CreatedAt)
         };
 
@@ -114,6 +85,62 @@ public class ProductsController : ControllerBase
         var dtos = pageItems.Select(p => MapToListDto(p, categoryById, brandById)).ToList();
 
         return Ok(new PagedResult<ProductListDto>(dtos, total, page, pageSize, (int)Math.Ceiling((double)total / pageSize)));
+    }
+
+    /// <summary>The filter choices that exist in one list of products, with a count for each.</summary>
+    [HttpGet("facets")]
+    public async Task<IActionResult> GetFacets([FromQuery] string? search, [FromQuery] string? category, [FromQuery] string? subcategory)
+    {
+        var (query, categoryById, brandById, _) = await ListAsync(search, category, subcategory);
+        var products = query.ToList();
+
+        List<FacetDto> Count(Func<Product, string?> value, Func<string, string>? label = null) => products
+            .Select(value).OfType<string>()
+            .GroupBy(v => v)
+            .Select(g => new FacetDto(g.Key, label?.Invoke(g.Key) ?? g.Key, g.Count()))
+            .ToList();
+
+        var brandNames = brandById.Values.GroupBy(b => b.Slug).ToDictionary(g => g.Key, g => g.First().Name);
+        return Ok(new ProductFacetsDto(
+            Count(p => brandById.GetValueOrDefault(p.BrandId)?.Slug, slug => brandNames[slug]).OrderBy(f => f.Label).ToList(),
+            Count(p => CameraTraits.Resolution(p, categoryById.GetValueOrDefault(p.CategoryId))).OrderBy(f => int.Parse(f.Value[..^2])).ToList(),
+            Count(p => CameraTraits.Placement(p, categoryById.GetValueOrDefault(p.CategoryId))).OrderBy(f => f.Value).ToList(),
+            products.Count == 0 ? 0 : products.Min(p => p.DiscountPrice ?? p.Price),
+            products.Count == 0 ? 0 : products.Max(p => p.DiscountPrice ?? p.Price)));
+    }
+
+    /// <summary>Active products in a category that match the search words, before any other filter.</summary>
+    private async Task<(IEnumerable<Product> Products, Dictionary<int, Category> Categories, Dictionary<int, Brand> Brands, string[] SearchTerms)>
+        ListAsync(string? search, string? category, string? subcategory)
+    {
+        var categories = await _db.Categories.Find(_ => true).ToListAsync();
+        var categoryById = categories.ToDictionary(c => c.Id);
+        var brandById = (await _db.Brands.Find(_ => true).ToListAsync()).ToDictionary(b => b.Id);
+        IEnumerable<Product> query = await _db.Products.Find(p => p.IsActive).ToListAsync();
+
+        // Every word must match somewhere, so "dahua camera" finds Dahua products in a camera category.
+        string[] searchTerms = string.IsNullOrWhiteSpace(search) ? [] : SearchTerms(search);
+        if (searchTerms.Length > 0)
+            query = query.Where(p => MatchesAll(searchTerms, KeyFields(p, categoryById, brandById) + " " + SecondaryFields(p, categoryById)));
+
+        foreach (var slug in new[] { category, subcategory })
+        {
+            if (string.IsNullOrEmpty(slug)) continue;
+            var ids = GetCategoryAndDescendantIds(slug, categories);
+            query = query.Where(p => ids.Contains(p.CategoryId));
+        }
+
+        return (query, categoryById, brandById, searchTerms);
+    }
+
+    private static string KeyFields(Product p, Dictionary<int, Category> categories, Dictionary<int, Brand> brands) =>
+        $"{p.Name} {brands.GetValueOrDefault(p.BrandId)?.Name} {categories.GetValueOrDefault(p.CategoryId)?.Name} {p.SKU}";
+
+    private static string SecondaryFields(Product p, Dictionary<int, Category> categories)
+    {
+        var parentId = categories.GetValueOrDefault(p.CategoryId)?.ParentCategoryId;
+        var parentName = parentId.HasValue ? categories.GetValueOrDefault(parentId.Value)?.Name : null;
+        return $"{parentName} {p.ShortDescription} {p.Description}";
     }
 
     [HttpGet("featured")]
@@ -216,7 +243,7 @@ public class ProductsController : ControllerBase
         product.Price = req.Price;
         product.DiscountPrice = req.DiscountPrice;
         product.SKU = req.SKU;
-        product.Stock = req.Stock;
+        product.Stock = req.Stock ?? product.Stock;
         product.Availability = req.Availability;
         product.CategoryId = req.CategoryId;
         product.BrandId = req.BrandId;

@@ -45,6 +45,7 @@ public class MongoDbContext
     public IMongoCollection<ProductGroup> ProductGroups => Database.GetCollection<ProductGroup>("productGroups");
     public IMongoCollection<CartItem> CartItems => Database.GetCollection<CartItem>("cartItems");
     public IMongoCollection<Order> Orders => Database.GetCollection<Order>("orders");
+    public IMongoCollection<Lead> Leads => Database.GetCollection<Lead>("leads");
     public IMongoCollection<PackageBuild> PackageBuilds => Database.GetCollection<PackageBuild>("packageBuilds");
     public IMongoCollection<Package> Packages => Database.GetCollection<Package>("packages");
     public IMongoCollection<RecentlyViewed> RecentlyViewed => Database.GetCollection<RecentlyViewed>("recentlyViewed");

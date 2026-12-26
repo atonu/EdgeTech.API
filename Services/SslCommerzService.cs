@@ -318,7 +318,9 @@ public class SslCommerzService
         var orderNumber = OrderNumberOf(tranId);
         var order = await _db.Orders.FindOneAndUpdateAsync<Order>(
             o => o.OrderNumber == orderNumber && o.TransactionId == tranId
-                && o.PaymentStatus == PaymentStatus.Pending && o.StockReturned != true,
+                && o.PaymentStatus == PaymentStatus.Pending && o.StockReturned != true
+                // A cash on delivery order that tried paying online stays a cash order when that attempt fails.
+                && o.PaymentMethod != "cod" && o.PaymentMethod != "COD",
             Builders<Order>.Update
                 .Set(o => o.PaymentStatus, status)
                 .Set(o => o.Status, OrderStatus.Cancelled)

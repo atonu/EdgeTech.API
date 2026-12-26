@@ -7,6 +7,7 @@ using EdgeTech.API.Models.DTOs;
 using EdgeTech.API.Services;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
 
@@ -127,10 +128,11 @@ public class OrdersController : ControllerBase
         var order = await FindForBuyerAsync(orderNumber, token);
         if (order == null) return NotFound();
         if (order.PaymentStatus == PaymentStatus.Paid) return Ok(new { state = "paid", order.OrderNumber });
-        if (!CanRetry(order)) return Ok(new { state = "closed", order.OrderNumber });
+        if (!CanRetry(order) && !CanPayCashOrderOnline(order)) return Ok(new { state = "closed", order.OrderNumber });
 
         var lines = await CurrentLinesAsync(order);
-        var delivery = order.DeliveryArea is { } area ? _delivery.ChargeFor(area) : 0m;
+        // A cash order keeps the delivery charge it was placed with; PayCashOrderOnlineAsync charges exactly that.
+        var delivery = CanPayCashOrderOnline(order) ? order.DeliveryCharge : order.DeliveryArea is { } area ? _delivery.ChargeFor(area) : 0m;
         return Ok(new
         {
             state = "open",
@@ -155,6 +157,7 @@ public class OrdersController : ControllerBase
         if (order == null) return NotFound(new { message = "Order not found" });
         if (order.PaymentStatus == PaymentStatus.Paid)
             return Conflict(new { code = "paid", message = "This order is already paid." });
+        if (CanPayCashOrderOnline(order)) return await PayCashOrderOnlineAsync(order, req);
         if (!CanRetry(order))
             return Conflict(new { code = "closed", message = "This order can no longer be paid. Please place a new order." });
 
@@ -200,6 +203,39 @@ public class OrdersController : ControllerBase
     private static bool TokenMatches(Order order, string? token) =>
         order.InvoiceToken != null && !string.IsNullOrWhiteSpace(token)
         && CryptographicOperations.FixedTimeEquals(System.Text.Encoding.UTF8.GetBytes(order.InvoiceToken), System.Text.Encoding.UTF8.GetBytes(token.Trim()));
+
+    // A cash on delivery order not yet delivered or cancelled can be paid online instead.
+    private static bool CanPayCashOrderOnline(Order order) =>
+        IsCod(order.PaymentMethod) && order.PaymentStatus == PaymentStatus.Pending
+        && order.Status is OrderStatus.Placed or OrderStatus.Verified or OrderStatus.InProgress;
+
+    /// <summary>
+    /// Sends a cash on delivery order to the gateway without changing it: the order stays cash on delivery, with its
+    /// status and stock, until SSLCommerz validates the payment. Validation then switches the method and drops the
+    /// COD charge. A failed or abandoned attempt leaves the cash order as it was (see MarkUnpaidAsync).
+    /// </summary>
+    private async Task<IActionResult> PayCashOrderOnlineAsync(Order order, RetryPaymentRequest req)
+    {
+        if (IsCod(req.PaymentMethod)) return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken });
+        if (!SslCommerzService.GatewayMethods.Contains(req.PaymentMethod ?? ""))
+            return BadRequest(new { message = "Please choose a payment method." });
+
+        // In memory only, so the gateway is asked for the online total. Nothing here is saved on the order.
+        // ponytail: EMI tenure and bank are sent to the gateway but not kept on the order; admin sees the [Payment] note.
+        var online = order.TotalAmount - order.CodCharge;
+        order.PaymentMethod = req.PaymentMethod;
+        order.TotalAmount = online;
+        order.CodCharge = 0;
+        order.IsEmi = string.Equals(req.PaymentMethod, "emi", StringComparison.OrdinalIgnoreCase);
+        order.EmiTenureMonths = order.IsEmi ? req.EmiTenureMonths ?? 12 : null;
+        var problem = PaymentProblem(order, req.ExpectedTotal);
+        if (problem != null) return problem;
+
+        var (gatewayUrl, error) = await _ssl.CreateSessionAsync(order);
+        if (gatewayUrl == null)
+            return StatusCode(StatusCodes.Status502BadGateway, new { message = $"Could not start online payment: {error}" });
+        return Ok(new { orderId = order.Id, orderNumber = order.OrderNumber, invoiceToken = order.InvoiceToken, gatewayUrl });
+    }
 
     // Online orders for 7 days: unpaid ones the gateway reported, and ones left open at the gateway.
     // An order that staff cancelled is still Pending, so it stays closed.
@@ -355,6 +391,53 @@ public class OrdersController : ControllerBase
 
         var dto = (await MapOrdersToDtos([order])).First();
         return Ok(dto with { AdminNotes = null });
+    }
+
+    /// <summary>
+    /// Public order tracking. Order numbers run in sequence, so the phone number from checkout must match too.
+    /// Returns only the status and what was ordered: no name, address, contact, prices or payment details.
+    /// </summary>
+    [HttpPost("track")]
+    [AllowAnonymous]
+    [EnableRateLimiting("leads")]
+    public async Task<IActionResult> Track([FromBody] TrackOrderRequest req)
+    {
+        var phone = LastTenDigits(req.Phone);
+        if (string.IsNullOrWhiteSpace(req.OrderNumber) || phone == null) return NotFound();
+        var number = req.OrderNumber.Trim().TrimStart('#').ToUpperInvariant();
+        if (!number.StartsWith("ET-")) number = "ET-" + number;
+        var order = await _db.Orders.Find(o => o.OrderNumber == number).FirstOrDefaultAsync();
+        // The same answer for an unknown order and a wrong phone, so neither can be probed.
+        if (order == null || LastTenDigits(order.CustomerPhone) != phone) return NotFound();
+
+        var productIds = order.Items.Select(i => i.ProductId)
+            .Concat(order.Packages.SelectMany(p => p.Items.Select(i => i.ProductId))).Distinct().ToList();
+        var images = (await _db.Products.Find(p => productIds.Contains(p.Id)).ToListAsync())
+            .ToDictionary(p => p.Id, p => (p.Images.FirstOrDefault(img => img.IsPrimary) ?? p.Images.FirstOrDefault())?.ImageUrl);
+
+        return Ok(new
+        {
+            order.OrderNumber,
+            order.Status,
+            // An online order still waiting for its payment is shown as such, not as simply "Placed".
+            awaitingPayment = order.Status == OrderStatus.Placed && !IsCod(order.PaymentMethod) && order.PaymentStatus != PaymentStatus.Paid,
+            order.CreatedAt,
+            items = order.Items.Select(i => new { name = SslCommerzService.ProductName(i.ProductSnapshot) ?? "Product", imageUrl = images.GetValueOrDefault(i.ProductId), i.Quantity }),
+            packages = order.Packages.Select(p => new
+            {
+                p.Name,
+                p.Quantity,
+                items = p.Items.Select(i => new { name = i.ProductName, imageUrl = images.GetValueOrDefault(i.ProductId), i.Quantity })
+            }),
+            services = order.Services.Select(s => new { s.Name, s.ImageUrl, s.Quantity })
+        });
+    }
+
+    // ponytail: last 10 digits identify a Bangladeshi mobile (01XXXXXXXXX), whatever prefix was typed.
+    private static string? LastTenDigits(string? phone)
+    {
+        var digits = new string((phone ?? "").Where(char.IsAsciiDigit).ToArray());
+        return digits.Length >= 10 ? digits[^10..] : null;
     }
 
     [HttpGet("{id}")]

@@ -1,12 +1,17 @@
 namespace EdgeTech.API.Models.DTOs;
 
 // Auth DTOs
-public record RegisterRequest(string Email, string Password, string FirstName, string LastName);
+public record RegisterRequest(string Email, string Password, string FirstName, string LastName, string? Phone = null, string? District = null, string? Address = null);
+/// <summary>What a signed-in user can change about themselves: name and delivery details.</summary>
+public record UpdateProfileRequest(string FirstName, string LastName, string? Phone, string? District, string? Address);
 public record LoginRequest(string Email, string Password);
 public record AuthResponse(string Token, string RefreshToken, DateTime Expires, UserDto User);
-public record UserDto(string Id, string Email, string FirstName, string LastName, string Role);
+public record UserDto(string Id, string Email, string FirstName, string LastName, string Role, string? Phone = null, string? District = null, string? Address = null)
+{
+    public static UserDto From(ApplicationUser u) => new(u.Id, u.Email, u.FirstName, u.LastName, u.Role, u.Phone, u.District, u.Address);
+}
 public record CreateUserRequest(string Email, string Password, string FirstName, string LastName, string Role);
-public record UpdateUserRequest(string FirstName, string LastName, string Role);
+public record UpdateUserRequest(string FirstName, string LastName, string Role, string? Phone = null, string? District = null, string? Address = null);
 public record ChangeRoleRequest(string Role);
 
 // Product DTOs
@@ -97,6 +102,8 @@ public record PlaceOrderRequest(
 );
 public record PlaceOrderServiceRequest(int ServiceId, int Quantity);
 public record QuoteRequest(List<PlaceOrderItemRequest>? Items, List<PlaceOrderPackageRequest>? Packages, List<PlaceOrderServiceRequest>? Services);
+/// <summary>Public order tracking: the order number and the phone number given at checkout.</summary>
+public record TrackOrderRequest(string OrderNumber, string Phone);
 public record RetryPaymentRequest(string PaymentMethod, string? Token, decimal ExpectedTotal, int? EmiTenureMonths = null, string? EmiBank = null);
 public record SaveLeadRequest(
     string? Phone, string? Name, string? Address, string? District, DeliveryArea? DeliveryArea,

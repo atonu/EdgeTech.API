@@ -128,7 +128,7 @@ public class AdminUsersController : ControllerBase
             .Limit(pageSize)
             .ToListAsync();
 
-        var dtos = users.Select(u => new UserDto(u.Id, u.Email, u.FirstName, u.LastName, u.Role)).ToList();
+        var dtos = users.Select(UserDto.From).ToList();
         var totalPages = (int)Math.Ceiling((double)totalCount / pageSize);
 
         return Ok(new PagedResult<UserDto>(dtos, totalCount, page, pageSize, totalPages));
@@ -160,7 +160,7 @@ public class AdminUsersController : ControllerBase
         var hasher = new Microsoft.AspNetCore.Identity.PasswordHasher<ApplicationUser>();
         user.PasswordHash = hasher.HashPassword(user, req.Password);
         await _db.Users.InsertOneAsync(user);
-        return Ok(new UserDto(user.Id, user.Email, user.FirstName, user.LastName, user.Role));
+        return Ok(UserDto.From(user));
     }
 
     [HttpPut("{id}")]
@@ -173,6 +173,9 @@ public class AdminUsersController : ControllerBase
         var update = Builders<ApplicationUser>.Update
             .Set(u => u.FirstName, req.FirstName)
             .Set(u => u.LastName, req.LastName)
+            .Set(u => u.Phone, AuthController.Clean(req.Phone, 20))
+            .Set(u => u.District, AuthController.Clean(req.District, 60))
+            .Set(u => u.Address, AuthController.Clean(req.Address, 300))
             .Set(u => u.Role, req.Role);
 
         var result = await _db.Users.UpdateOneAsync(u => u.Id == id, update);
